@@ -6018,12 +6018,12 @@ Transform:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 883862213}
   serializedVersion: 2
-  m_LocalRotation: {x: 0.81947005, y: -0, z: -0, w: 0.5731221}
-  m_LocalPosition: {x: -101.76001, y: -46.058346, z: -121.843216}
-  m_LocalScale: {x: 100, y: 99.999985, z: 99.999985}
+  m_LocalRotation: {x: -0, y: -0, z: -0, w: 1}
+  m_LocalPosition: {x: 2.3594, y: 0.73551965, z: 2.7866302}
+  m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
-  m_Father: {fileID: 1664088593}
+  m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!114 &883862215
 MonoBehaviour:
@@ -6038,8 +6038,11 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::GestureCaster
   shootPoint: {fileID: 1352682620}
-  fireballPrefab: {fileID: 0}
-  shieldPrefab: {fileID: 0}
+  playerCamera: {fileID: 330585545}
+  fireballPrefab: {fileID: 2972392977303283589, guid: 11c9a5d587e034e43a68d4ebfb901206, type: 3}
+  shieldPrefab: {fileID: 7424493359620386997, guid: 810ef3e8425c6e24daa3e39c2a3b7c86, type: 3}
+  icePrefab: {fileID: 0}
+  lightningPrefab: {fileID: 0}
 --- !u!1001 &886216094
 PrefabInstance:
   m_ObjectHideFlags: 0
@@ -10725,7 +10728,6 @@ Transform:
   m_LocalScale: {x: 0.01, y: 0.01, z: 0.01}
   m_ConstrainProportionsScale: 0
   m_Children:
-  - {fileID: 883862214}
   - {fileID: 1352682620}
   m_Father: {fileID: 2140484511}
   m_LocalEulerAnglesHint: {x: -110.064, y: 0, z: 0}
@@ -14014,6 +14016,7 @@ PrefabInstance:
 SceneRoots:
   m_ObjectHideFlags: 0
   m_Roots:
+  - {fileID: 883862214}
   - {fileID: 410087041}
   - {fileID: 832575519}
   - {fileID: 1243393182}

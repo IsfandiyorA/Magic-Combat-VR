@@ -3,33 +3,44 @@ using System.Collections.Generic;
 
 public class GestureCaster : MonoBehaviour
 {
-    public Transform shootPoint;      // Кончик палочки, откуда пишется жест
-    public GameObject fireballPrefab; // Префаб файербола для круга
-    public GameObject shieldPrefab;   // Префаб щита или другого заклинания
+    public Transform shootPoint;
+    public Camera playerCamera; // Главная VR-камера
+
+    [Header("Prefabs заклинаний")]
+    public GameObject fireballPrefab;  // Круг
+    public GameObject shieldPrefab;    // Квадрат
+    public GameObject icePrefab;       // Треугольник
+    public GameObject lightningPrefab; // Молния (зигзаг)
 
     private List<Vector3> drawnPoints = new List<Vector3>();
     private bool isDrawing = false;
 
+    void Start()
+    {
+        if (playerCamera == null)
+        {
+            playerCamera = Camera.main;
+        }
+    }
+
     void Update()
     {
-        // Начинаем рисовать (например, при зажатии левой кнопки мыши или кнопки на VR-контроллере)
+        // Зажатие кнопки/триггера
         if (Input.GetMouseButtonDown(0))
         {
             isDrawing = true;
             drawnPoints.Clear();
         }
 
-        // Записываем точки во время движения
         if (isDrawing && shootPoint != null)
         {
-            // Добавляем точку, если палочка сдвинулась достаточно далеко
-            if (drawnPoints.Count == 0 || Vector3.Distance(shootPoint.position, drawnPoints[drawnPoints.Count - 1]) > 0.05f)
+            if (drawnPoints.Count == 0 || Vector3.Distance(shootPoint.position, drawnPoints[drawnPoints.Count - 1]) > 0.04f)
             {
                 drawnPoints.Add(shootPoint.position);
             }
         }
 
-        // Заканчиваем рисовать при отпускании кнопки
+        // Отпускание кнопки -> распознавание жеста
         if (Input.GetMouseButtonUp(0))
         {
             isDrawing = false;
@@ -39,45 +50,81 @@ public class GestureCaster : MonoBehaviour
 
     void RecognizeGesture()
     {
-        if (drawnPoints.Count < 5) return; // Слишком короткий жест
+        if (drawnPoints.Count < 6) return;
 
-        // Проверяем, замкнута ли фигура (начало и конец близко друг к другу -> похоже на круг)
-        float startEndDistance = Vector3.Distance(drawnPoints[0], drawnPoints[drawnPoints.Count - 1]);
-        bool isClosedLoop = startEndDistance < 0.2f;
-
-        if (isClosedLoop)
+        // 1. Проецируем точки в 2D-плоскость взгляда игрока
+        List<Vector2> points2D = new List<Vector2>();
+        foreach (var p in drawnPoints)
         {
-            // Жест похож на круг — запускаем Fireball!
-            CastFireball();
+            Vector3 localP = playerCamera.transform.InverseTransformPoint(p);
+            points2D.Add(new Vector2(localP.x, localP.y));
+        }
+
+        // 2. Проверяем, замкнута ли фигура (начало и конец близко)
+        float startEndDist = Vector2.Distance(points2D[0], points2D[points2D.Count - 1]);
+        bool isClosed = startEndDist < 0.3f;
+
+        // 3. Считаем количество острых углов (вершин)
+        int cornerCount = CountCorners(points2D);
+
+        // 4. Логика выбора заклинания
+        if (isClosed)
+        {
+            if (cornerCount == 3)
+            {
+                CastSpell(icePrefab, "Заморозка (Треугольник)", 12f);
+            }
+            else if (cornerCount >= 4)
+            {
+                CastSpell(shieldPrefab, "Щит (Квадрат)", 0f);
+            }
+            else
+            {
+                CastSpell(fireballPrefab, "Fireball (Круг)", 18f);
+            }
         }
         else
         {
-            // Иной жест (например, прямая линия или взмах)
-            CastShield();
-        }
-    }
-
-    void CastFireball()
-    {
-        if (fireballPrefab != null && shootPoint != null)
-        {
-            GameObject fireball = Instantiate(fireballPrefab, shootPoint.position, shootPoint.rotation);
-            // Добавляем скорость полетия вперед
-            Rigidbody rb = fireball.GetComponent<Rigidbody>();
-            if (rb != null)
+            // Незамкнутая фигура с изгибами -> Молния
+            if (cornerCount >= 1)
             {
-                rb.linearVelocity = shootPoint.forward * 15f;
+                CastSpell(lightningPrefab, "Молния (Зигзаг)", 25f);
             }
-            Debug.Log("Заклинание: Fireball (Круг распознан)!");
         }
     }
 
-    void CastShield()
+    // Алгоритм подсчета углов фигуры
+    int CountCorners(List<Vector2> points)
     {
-        if (shieldPrefab != null && shootPoint != null)
+        int corners = 0;
+        for (int i = 1; i < points.Count - 1; i++)
         {
-            Instantiate(shieldPrefab, shootPoint.position, shootPoint.rotation);
-            Debug.Log("Заклинание: Щит!");
+            Vector2 dir1 = (points[i] - points[i - 1]).normalized;
+            Vector2 dir2 = (points[i + 1] - points[i]).normalized;
+            float angle = Vector2.Angle(dir1, dir2);
+
+            // Если изгиб больше 40 градусов — фиксируем угол
+            if (angle > 40f)
+            {
+                corners++;
+                i += 2; // Пропускаем соседние точки, чтобы не измерять один угол дважды
+            }
         }
+        return corners;
+    }
+
+    void CastSpell(GameObject prefab, string spellName, float speed)
+    {
+        if (prefab == null || shootPoint == null) return;
+
+        GameObject spell = Instantiate(prefab, shootPoint.position, shootPoint.rotation);
+
+        Rigidbody rb = spell.GetComponent<Rigidbody>();
+        if (rb != null && speed > 0)
+        {
+            rb.linearVelocity = shootPoint.forward * speed;
+        }
+
+        Debug.Log("Каст: " + spellName);
     }
 }
