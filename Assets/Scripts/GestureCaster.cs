@@ -1,58 +1,98 @@
 using UnityEngine;
 using System.Collections.Generic;
+using UnityEngine.XR;
 
+[RequireComponent(typeof(LineRenderer))]
 public class GestureCaster : MonoBehaviour
 {
     public Transform shootPoint;
-    public Camera playerCamera; // Главная VR-камера
+    public Camera playerCamera;
 
     [Header("Prefabs заклинаний")]
     public GameObject fireballPrefab;  // Круг
     public GameObject shieldPrefab;    // Квадрат
     public GameObject icePrefab;       // Треугольник
-    public GameObject lightningPrefab; // Молния (зигзаг)
+    public GameObject lightningPrefab; // Молния
 
     private List<Vector3> drawnPoints = new List<Vector3>();
     private bool isDrawing = false;
+    private LineRenderer lineRenderer;
 
     void Start()
     {
-        if (playerCamera == null)
-        {
-            playerCamera = Camera.main;
-        }
+        if (playerCamera == null) playerCamera = Camera.main;
+
+        // Настройка линии рисования
+        lineRenderer = GetComponent<LineRenderer>();
+        lineRenderer.startWidth = 0.03f;
+        lineRenderer.endWidth = 0.01f;
+        lineRenderer.positionCount = 0;
+        lineRenderer.enabled = false;
     }
 
     void Update()
     {
-        // Зажатие кнопки/триггера
-        if (Input.GetMouseButtonDown(0))
+        // Нажатие: ЛКМ на ПК или триггер VR-контроллера
+        bool isTriggerPressed = Input.GetMouseButton(0) || IsVRTriggerPressed();
+
+        if (isTriggerPressed && !isDrawing)
         {
             isDrawing = true;
             drawnPoints.Clear();
+            lineRenderer.positionCount = 0;
+            lineRenderer.enabled = true;
         }
 
-        if (isDrawing && shootPoint != null)
+        if (isDrawing)
         {
-            if (drawnPoints.Count == 0 || Vector3.Distance(shootPoint.position, drawnPoints[drawnPoints.Count - 1]) > 0.04f)
+            // Определяем точку рисования (ShootPoint для VR или позиция перед камерой для мыши)
+            Vector3 currentPos = GetCurrentDrawPosition();
+
+            if (drawnPoints.Count == 0 || Vector3.Distance(currentPos, drawnPoints[drawnPoints.Count - 1]) > 0.03f)
             {
-                drawnPoints.Add(shootPoint.position);
+                drawnPoints.Add(currentPos);
+
+                // Отображаем точку на линии
+                lineRenderer.positionCount = drawnPoints.Count;
+                lineRenderer.SetPosition(drawnPoints.Count - 1, currentPos);
             }
         }
 
-        // Отпускание кнопки -> распознавание жеста
-        if (Input.GetMouseButtonUp(0))
+        if (!isTriggerPressed && isDrawing)
         {
             isDrawing = false;
+            lineRenderer.enabled = false; // Прячем линию после каста
             RecognizeGesture();
         }
     }
 
+    Vector3 GetCurrentDrawPosition()
+    {
+        // Если играем с мыши на ПК (без VR)
+        if (Input.GetMouseButton(0) && (shootPoint == null || !shootPoint.gameObject.activeInHierarchy))
+        {
+            Ray ray = playerCamera.ScreenPointToRay(Input.mousePosition);
+            return ray.GetPoint(1.5f); // Рисуем на расстоянии 1.5 метра перед собой
+        }
+
+        // Для VR берем позицию кончика палочки
+        return shootPoint != null ? shootPoint.position : transform.position;
+    }
+
+    bool IsVRTriggerPressed()
+    {
+        InputDevice rightController = InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
+        if (rightController.isValid && rightController.TryGetFeatureValue(CommonUsages.triggerButton, out bool pressed))
+        {
+            return pressed;
+        }
+        return false;
+    }
+
     void RecognizeGesture()
     {
-        if (drawnPoints.Count < 6) return;
+        if (drawnPoints.Count < 5) return;
 
-        // 1. Проецируем точки в 2D-плоскость взгляда игрока
         List<Vector2> points2D = new List<Vector2>();
         foreach (var p in drawnPoints)
         {
@@ -60,40 +100,25 @@ public class GestureCaster : MonoBehaviour
             points2D.Add(new Vector2(localP.x, localP.y));
         }
 
-        // 2. Проверяем, замкнута ли фигура (начало и конец близко)
         float startEndDist = Vector2.Distance(points2D[0], points2D[points2D.Count - 1]);
-        bool isClosed = startEndDist < 0.3f;
-
-        // 3. Считаем количество острых углов (вершин)
+        bool isClosed = startEndDist < 0.5f;
         int cornerCount = CountCorners(points2D);
 
-        // 4. Логика выбора заклинания
         if (isClosed)
         {
             if (cornerCount == 3)
-            {
                 CastSpell(icePrefab, "Заморозка (Треугольник)", 12f);
-            }
             else if (cornerCount >= 4)
-            {
                 CastSpell(shieldPrefab, "Щит (Квадрат)", 0f);
-            }
             else
-            {
                 CastSpell(fireballPrefab, "Fireball (Круг)", 18f);
-            }
         }
-        else
+        else if (cornerCount >= 1)
         {
-            // Незамкнутая фигура с изгибами -> Молния
-            if (cornerCount >= 1)
-            {
-                CastSpell(lightningPrefab, "Молния (Зигзаг)", 25f);
-            }
+            CastSpell(lightningPrefab, "Молния (Зигзаг)", 25f);
         }
     }
 
-    // Алгоритм подсчета углов фигуры
     int CountCorners(List<Vector2> points)
     {
         int corners = 0;
@@ -101,13 +126,10 @@ public class GestureCaster : MonoBehaviour
         {
             Vector2 dir1 = (points[i] - points[i - 1]).normalized;
             Vector2 dir2 = (points[i + 1] - points[i]).normalized;
-            float angle = Vector2.Angle(dir1, dir2);
-
-            // Если изгиб больше 40 градусов — фиксируем угол
-            if (angle > 40f)
+            if (Vector2.Angle(dir1, dir2) > 40f)
             {
                 corners++;
-                i += 2; // Пропускаем соседние точки, чтобы не измерять один угол дважды
+                i += 2;
             }
         }
         return corners;
@@ -115,14 +137,15 @@ public class GestureCaster : MonoBehaviour
 
     void CastSpell(GameObject prefab, string spellName, float speed)
     {
-        if (prefab == null || shootPoint == null) return;
+        if (prefab == null) return;
+        Vector3 spawnPos = shootPoint != null ? shootPoint.position : playerCamera.transform.position + playerCamera.transform.forward;
+        Quaternion spawnRot = shootPoint != null ? shootPoint.rotation : playerCamera.transform.rotation;
 
-        GameObject spell = Instantiate(prefab, shootPoint.position, shootPoint.rotation);
-
+        GameObject spell = Instantiate(prefab, spawnPos, spawnRot);
         Rigidbody rb = spell.GetComponent<Rigidbody>();
         if (rb != null && speed > 0)
         {
-            rb.linearVelocity = shootPoint.forward * speed;
+            rb.linearVelocity = (shootPoint != null ? shootPoint.forward : playerCamera.transform.forward) * speed;
         }
 
         Debug.Log("Каст: " + spellName);
