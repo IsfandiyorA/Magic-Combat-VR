@@ -15,6 +15,24 @@ public class GestureCaster : MonoBehaviour
     public GameObject icePrefab;       // Треугольник
     public GameObject lightningPrefab; // Молния (зигзаг)
 
+    [Header("Настройки точности жестов")]
+    [Tooltip("Минимальный угол в градусах для признания поворота острым углом")]
+    public float cornerAngleThreshold = 55f;
+
+    [Tooltip("Максимальное расстояние между началом и концом линии, чтобы фигура считалась замкнутой")]
+    public float closedDistanceThreshold = 1.3f;
+
+    [Header("Настройки Щита")]
+    public Vector3 shieldScale = new Vector3(2.5f, 2.5f, 2.5f);
+    public float shieldDistance = 1.5f;
+
+    [Header("КД и Время действия Щита")]
+    public float shieldDuration = 6f;   // Сколько секунд висит щит перед исчезновением
+    public float shieldCooldown = 10f;  // Перезарядка щита (кд) в секундах
+
+    private float currentShieldCooldown = 0f;
+    private GameObject activeShieldInstance = null;
+
     private List<Vector3> drawnPoints = new List<Vector3>();
     private bool isDrawing = false;
     private LineRenderer lineRenderer;
@@ -26,7 +44,6 @@ public class GestureCaster : MonoBehaviour
             playerCamera = Camera.main;
         }
 
-        // Настройка отображения линии жеста в воздухе
         lineRenderer = GetComponent<LineRenderer>();
         lineRenderer.startWidth = 0.03f;
         lineRenderer.endWidth = 0.01f;
@@ -36,41 +53,39 @@ public class GestureCaster : MonoBehaviour
 
     void Update()
     {
-        // Проверяем нажатие: ЛКМ на ПК (через Input System) или Триггер на VR-контроллере
+        // Таймер перезарядки щита
+        if (currentShieldCooldown > 0f)
+        {
+            currentShieldCooldown -= Time.deltaTime;
+        }
+
         bool mousePressed = Mouse.current != null && Mouse.current.leftButton.isPressed;
         bool isTriggerPressed = mousePressed || IsVRTriggerPressed();
 
-        // Начало рисования
         if (isTriggerPressed && !isDrawing)
         {
             isDrawing = true;
             drawnPoints.Clear();
             lineRenderer.positionCount = 0;
             lineRenderer.enabled = true;
-            Debug.Log("Начали рисовать жест!");
         }
 
-        // Запись точек движения
         if (isDrawing)
         {
             Vector3 currentPos = GetCurrentDrawPosition(mousePressed);
 
-            // Фиксируем точку, если сместились хотя бы на 1 см (0.01f)
             if (drawnPoints.Count == 0 || Vector3.Distance(currentPos, drawnPoints[drawnPoints.Count - 1]) > 0.01f)
             {
                 drawnPoints.Add(currentPos);
-
                 lineRenderer.positionCount = drawnPoints.Count;
                 lineRenderer.SetPosition(drawnPoints.Count - 1, currentPos);
             }
         }
 
-        // Завершение рисования при отпускании кнопки
         if (!isTriggerPressed && isDrawing)
         {
             isDrawing = false;
             lineRenderer.enabled = false;
-            Debug.Log("Закончили жест! Записано точек: " + drawnPoints.Count);
             RecognizeGesture();
         }
     }
@@ -104,50 +119,56 @@ public class GestureCaster : MonoBehaviour
 
     void RecognizeGesture()
     {
-        if (drawnPoints.Count < 5)
-        {
-            Debug.Log("Слишком короткий жест. Каст отменен.");
-            return;
-        }
+        if (drawnPoints.Count < 5) return;
 
-        List<Vector2> points2D = new List<Vector2>();
+        List<Vector2> raw2D = new List<Vector2>();
         foreach (var p in drawnPoints)
         {
             Vector3 localP = playerCamera.transform.InverseTransformPoint(p);
-            points2D.Add(new Vector2(localP.x, localP.y));
+            raw2D.Add(new Vector2(localP.x, localP.y));
         }
 
-        float startEndDist = Vector2.Distance(points2D[0], points2D[points2D.Count - 1]);
-        bool isClosed = startEndDist < 0.5f;
+        List<Vector2> simplified2D = SimplifyPoints(raw2D, 0.1f);
 
-        int cornerCount = CountCorners(points2D);
+        float startEndDist = Vector2.Distance(raw2D[0], raw2D[raw2D.Count - 1]);
+        bool isClosed = startEndDist < closedDistanceThreshold;
+        int cornerCount = CountCorners(simplified2D);
 
-        if (isClosed)
+        if (cornerCount >= 4)
+        {
+            CastShield();
+        }
+        else if (isClosed)
         {
             if (cornerCount == 3)
             {
-                CastSpell(icePrefab, "Заморозка (Треугольник)", 12f);
-            }
-            else if (cornerCount >= 4)
-            {
-                CastSpell(shieldPrefab, "Щит (Квадрат)", 0f);
+                CastProjectile(icePrefab, "Заморозка (Треугольник)", 12f);
             }
             else
             {
-                CastSpell(fireballPrefab, "Fireball (Круг)", 18f);
+                CastProjectile(fireballPrefab, "Fireball (Круг)", 18f);
             }
         }
         else
         {
             if (cornerCount >= 1)
             {
-                CastSpell(lightningPrefab, "Молния (Зигзаг)", 25f);
-            }
-            else
-            {
-                Debug.Log("Разомкнутая линия без углов не распознана.");
+                CastProjectile(lightningPrefab, "Молния (Зигзаг)", 25f);
             }
         }
+    }
+
+    List<Vector2> SimplifyPoints(List<Vector2> points, float stepDistance)
+    {
+        List<Vector2> result = new List<Vector2> { points[0] };
+        for (int i = 1; i < points.Count; i++)
+        {
+            if (Vector2.Distance(result[result.Count - 1], points[i]) >= stepDistance)
+            {
+                result.Add(points[i]);
+            }
+        }
+        return result;
     }
 
     int CountCorners(List<Vector2> points)
@@ -158,34 +179,76 @@ public class GestureCaster : MonoBehaviour
             Vector2 dir1 = (points[i] - points[i - 1]).normalized;
             Vector2 dir2 = (points[i + 1] - points[i]).normalized;
 
-            if (Vector2.Angle(dir1, dir2) > 40f)
+            if (Vector2.Angle(dir1, dir2) >= cornerAngleThreshold)
             {
                 corners++;
-                i += 2;
+                i++;
             }
         }
         return corners;
     }
 
-    void CastSpell(GameObject prefab, string spellName, float speed)
+    void CastProjectile(GameObject prefab, string spellName, float speed)
     {
         if (prefab == null)
         {
-            Debug.LogWarning("Префаб для " + spellName + " не назначен в Inspector!");
+            Debug.LogWarning($"Префаб [{spellName}] еще НЕ назначен в Inspector!");
             return;
         }
 
-        Vector3 spawnPos = shootPoint != null ? shootPoint.position : playerCamera.transform.position + playerCamera.transform.forward;
-        Quaternion spawnRot = shootPoint != null ? shootPoint.rotation : playerCamera.transform.rotation;
+        Vector3 forwardDir = shootPoint != null ? shootPoint.forward : playerCamera.transform.forward;
+        Vector3 basePos = shootPoint != null ? shootPoint.position : playerCamera.transform.position;
+        Vector3 spawnPos = basePos + forwardDir * 0.4f;
+
+        Quaternion spawnRot = Quaternion.LookRotation(forwardDir);
 
         GameObject spell = Instantiate(prefab, spawnPos, spawnRot);
 
         Rigidbody rb = spell.GetComponent<Rigidbody>();
         if (rb != null && speed > 0)
         {
-            rb.linearVelocity = (shootPoint != null ? shootPoint.forward : playerCamera.transform.forward) * speed;
+            rb.linearVelocity = forwardDir * speed;
         }
 
-        Debug.Log("Каст успешно выполнен: " + spellName);
+        Debug.Log("Успешный выстрел: " + spellName);
+    }
+
+    void CastShield()
+    {
+        if (shieldPrefab == null)
+        {
+            Debug.LogWarning("Префаб Щита еще НЕ назначен в Inspector!");
+            return;
+        }
+
+        // 1. Проверка: если щит уже висит на игроке
+        if (activeShieldInstance != null)
+        {
+            Debug.Log("Щит уже активирован!");
+            return;
+        }
+
+        // 2. Проверка: если щит еще на перезарядке
+        if (currentShieldCooldown > 0f)
+        {
+            Debug.Log($"Щит на перезарядке! Осталось: {currentShieldCooldown:F1} сек.");
+            return;
+        }
+
+        Transform targetParent = playerCamera != null ? playerCamera.transform : transform;
+
+        // Спавн щита
+        activeShieldInstance = Instantiate(shieldPrefab, targetParent);
+        activeShieldInstance.transform.localPosition = new Vector3(0, -0.2f, shieldDistance);
+        activeShieldInstance.transform.localRotation = Quaternion.identity;
+        activeShieldInstance.transform.localScale = shieldScale;
+
+        // Запуск КД
+        currentShieldCooldown = shieldCooldown;
+
+        // Уничтожение щита по истечении shieldDuration
+        Destroy(activeShieldInstance, shieldDuration);
+
+        Debug.Log($"Щит активирован на {shieldDuration} сек! КД: {shieldCooldown} сек.");
     }
 }

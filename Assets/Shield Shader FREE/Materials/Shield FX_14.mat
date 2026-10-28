@@ -80,9 +80,9 @@ Material:
     - _Enable_Texture: 1
     - _Float: 0.509
     - _Opacity_Global: 1
-    - _Opacity_On_Centre: 0.02
+    - _Opacity_On_Centre: 0.05
     - _Opacity_On_Side: 1
-    - _Power: 4
+    - _Power: 2
     - _QueueControl: 0
     - _QueueOffset: 0
     - _Speed: 1
