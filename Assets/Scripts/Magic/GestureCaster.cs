@@ -235,13 +235,22 @@ public class GestureCaster : MonoBehaviour
             return;
         }
 
-        Transform targetParent = playerCamera != null ? playerCamera.transform : transform;
+        // Определение позиции появления (на уровне ног/тела под камерой)
+        Vector3 spawnPosition = playerCamera != null ? playerCamera.transform.position : transform.position;
 
-        // Спавн щита
-        activeShieldInstance = Instantiate(shieldPrefab, targetParent);
-        activeShieldInstance.transform.localPosition = new Vector3(0, -0.2f, shieldDistance);
-        activeShieldInstance.transform.localRotation = Quaternion.identity;
+        // Спавним щит в МИРЕ (без привязки в дочерние объекты камере)
+        activeShieldInstance = Instantiate(shieldPrefab, spawnPosition, Quaternion.identity);
         activeShieldInstance.transform.localScale = shieldScale;
+
+        // Вешаем и инициализируем скрипт следования за позицией тела
+        ShieldFollow followScript = activeShieldInstance.GetComponent<ShieldFollow>();
+        if (followScript == null)
+        {
+            followScript = activeShieldInstance.AddComponent<ShieldFollow>();
+        }
+
+        Transform targetToFollow = playerCamera != null ? playerCamera.transform : transform;
+        followScript.Init(targetToFollow);
 
         // Запуск КД
         currentShieldCooldown = shieldCooldown;
@@ -249,6 +258,6 @@ public class GestureCaster : MonoBehaviour
         // Уничтожение щита по истечении shieldDuration
         Destroy(activeShieldInstance, shieldDuration);
 
-        Debug.Log($"Щит активирован на {shieldDuration} сек! КД: {shieldCooldown} сек.");
+        Debug.Log($"Купол-щит активирован на {shieldDuration} сек! КД: {shieldCooldown} сек.");
     }
 }

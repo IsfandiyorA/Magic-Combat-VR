@@ -26,18 +26,28 @@ public class FireballImpact : MonoBehaviour
 
     void Explode(GameObject hitTarget)
     {
-        // Игнорируем игрока и контроллер, чтобы фаербол не взрывался в руке
-        if (hitTarget.CompareTag("Player") || hitTarget.CompareTag("MainCamera")) return;
+        // Игнорируем игрока, камеру и собственный щит
+        if (hitTarget.CompareTag("Player") ||
+            hitTarget.CompareTag("MainCamera") ||
+            hitTarget.name.Contains("Shield"))
+        {
+            return;
+        }
 
-        // Создаем эффект взрыва в точке попадания
+        // Проверяем, есть ли у объекта компонент здоровья врага
+        EnemyHealth enemy = hitTarget.GetComponent<EnemyHealth>();
+        if (enemy != null)
+        {
+            enemy.TakeDamage(50f); // Наносим 50 урона
+        }
+
+        // Создаем эффект взрыва
         if (explosionEffectPrefab != null)
         {
             Instantiate(explosionEffectPrefab, transform.position, Quaternion.identity);
         }
 
         Debug.Log("Взрыв фаербола при попадании в: " + hitTarget.name);
-
-        // Уничтожаем объект фаербола
         Destroy(gameObject);
     }
 }

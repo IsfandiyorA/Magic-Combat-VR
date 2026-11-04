@@ -138,6 +138,9 @@ PrefabInstance:
     - targetCorrespondingSourceObject: {fileID: 919132149155446097, guid: 53051b627efde5d41933ae4dbdde6a8f, type: 3}
       insertIndex: -1
       addedObject: {fileID: 1987087789500457103}
+    - targetCorrespondingSourceObject: {fileID: 919132149155446097, guid: 53051b627efde5d41933ae4dbdde6a8f, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 4999319853177011692}
   m_SourcePrefab: {fileID: 100100000, guid: 53051b627efde5d41933ae4dbdde6a8f, type: 3}
 --- !u!1 &2362086220571647882 stripped
 GameObject:
@@ -189,6 +192,22 @@ CapsuleCollider:
   m_Height: 2.02
   m_Direction: 1
   m_Center: {x: 0, y: 0.96, z: 0}
+--- !u!114 &4999319853177011692
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 2362086220571647882}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: b50caaa6c8a0a9e48aa1c96ee07c73b4, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::EnemyAttack
+  damage: 10
+  attackRange: 2.2
+  attackCooldown: 1.8
+  moveSpeed: 3
 --- !u!4 &4619281589393372376 stripped
 Transform:
   m_CorrespondingSourceObject: {fileID: 7790177421927552515, guid: 53051b627efde5d41933ae4dbdde6a8f, type: 3}
