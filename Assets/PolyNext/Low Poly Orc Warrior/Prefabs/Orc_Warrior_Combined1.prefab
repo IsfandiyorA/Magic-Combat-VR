@@ -208,6 +208,11 @@ MonoBehaviour:
   attackRange: 2.2
   attackCooldown: 1.8
   moveSpeed: 3
+  shieldBarrierRadius: 2.5
+  groundLayer:
+    serializedVersion: 2
+    m_Bits: 1
+  heightOffset: 0
 --- !u!4 &4619281589393372376 stripped
 Transform:
   m_CorrespondingSourceObject: {fileID: 7790177421927552515, guid: 53051b627efde5d41933ae4dbdde6a8f, type: 3}
