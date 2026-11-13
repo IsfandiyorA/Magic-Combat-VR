@@ -1,12 +1,20 @@
 using UnityEngine;
+using UnityEngine.AI;
 using System.Collections.Generic;
 
 public class EnemySpawner : MonoBehaviour
 {
     [Header("Настройки Префаба и Времени")]
-    public GameObject enemyPrefab;       // Префаб врага
+    public GameObject enemyPrefab;       // Префаб обычного орка (Orc_Warrior_Combined1)
+    [Tooltip("Префаб Босса (Orc_Boss_Combined3, 500 HP, увеличенный размер и урон)")]
+    public GameObject bossPrefab;        // Префаб Босса
+    [Tooltip("Через сколько убитых орков появляется Босс (по умолчанию 15)")]
+    public int killsToSpawnBoss = 15;
     public float spawnInterval = 4f;     // Пауза между спавнами (в секундах)
     public int maxEnemies = 8;           // Максимум врагов на карте одновременно
+
+    [Header("3D Звук появления Босса")]
+    public AudioClip bossSpawnClip;
 
     [Header("Игрок и Безопасная Зона")]
     public Transform playerTransform;           // Ссылка на трансформ игрока/камеры
@@ -19,12 +27,12 @@ public class EnemySpawner : MonoBehaviour
     [Header("Физика Рельефа")]
     public LayerMask terrainLayer;        // Слой Terrain (или Default)
 
-    private List<GameObject> activeEnemies = new List<GameObject>();
+    private readonly List<GameObject> activeEnemies = new List<GameObject>(16);
     private float timer = 0f;
+    private int lastBossSpawnKillCount = 0;
 
     void Start()
     {
-        // Автоматический поиск игрока, если ссылка не перетащена в Inspector
         if (playerTransform == null)
         {
             if (Camera.main != null)
@@ -37,86 +45,160 @@ public class EnemySpawner : MonoBehaviour
                 if (playerObj != null) playerTransform = playerObj.transform;
             }
         }
+
+        // Предварительный прогрев пула врагов для устранения фризов при спавне волн
+        if (enemyPrefab != null && maxEnemies > 0)
+        {
+            ObjectPoolManager.Prewarm(enemyPrefab, maxEnemies);
+        }
+        if (bossPrefab != null)
+        {
+            ObjectPoolManager.Prewarm(bossPrefab, 1);
+        }
+    }
+
+    public void ResetSpawnerForNewRun()
+    {
+        timer = 0f;
+        lastBossSpawnKillCount = 0;
+        activeEnemies.Clear();
+    }
+
+    /// <summary>
+    /// Вызывается из GameProgressionManager при каждом убийстве орка.
+    /// Если достигнут порог killsToSpawnBoss (по умолчанию 15) — вызывает Босса.
+    /// </summary>
+    public void NotifyEnemyKilled(int totalKills)
+    {
+        int threshold = Mathf.Max(1, killsToSpawnBoss);
+        if (totalKills > 0 && totalKills % threshold == 0 && totalKills != lastBossSpawnKillCount)
+        {
+            lastBossSpawnKillCount = totalKills;
+            SpawnBossEnemy();
+        }
     }
 
     void Update()
     {
-        // Удаляем из списка уничтоженных врагов
-        activeEnemies.RemoveAll(enemy => enemy == null);
+        // До нажатия «Начать игру» или после поражения спавнер стоит на паузе
+        if (!GameProgressionManager.IsGameActive)
+        {
+            return;
+        }
+
+        // Удаляем из списка деактивированных (вернувшихся в пул) или уничтоженных врагов
+        for (int i = activeEnemies.Count - 1; i >= 0; i--)
+        {
+            GameObject enemy = activeEnemies[i];
+            if (enemy == null || !enemy.activeInHierarchy)
+            {
+                activeEnemies.RemoveAt(i);
+            }
+        }
 
         timer += Time.deltaTime;
 
         if (timer >= spawnInterval && activeEnemies.Count < maxEnemies)
         {
             timer = 0f;
-            SpawnRandomEnemy();
+            SpawnEnemyFromPrefab(enemyPrefab, isBossSpawn: false);
         }
     }
 
-    void SpawnRandomEnemy()
+    public void SpawnBossEnemy()
     {
-        if (enemyPrefab == null)
+        GameObject prefabToUse = bossPrefab != null ? bossPrefab : enemyPrefab;
+        SpawnEnemyFromPrefab(prefabToUse, isBossSpawn: true);
+    }
+
+    private void SpawnEnemyFromPrefab(GameObject prefab, bool isBossSpawn)
+    {
+        if (prefab == null)
         {
             Debug.LogWarning("Enemy Prefab не назначен в EnemySpawner!");
             return;
         }
 
-        Vector3 validSpawnPoint = Vector3.zero;
-        bool foundValidPoint = false;
+        if (!TryFindValidSpawnPoint(out Vector3 validSpawnPoint))
+        {
+            return;
+        }
 
-        // Делаем до 20 попыток найти идеальную точку
+        GameObject newEnemy = ObjectPoolManager.Spawn(prefab, validSpawnPoint, Quaternion.identity);
+        if (newEnemy == null) return;
+
+        EnemyHealth eh = newEnemy.GetComponent<EnemyHealth>();
+        if (eh == null) eh = newEnemy.AddComponent<EnemyHealth>();
+
+        if (isBossSpawn)
+        {
+            eh.ConfigureAsBoss(500f, 30f, 1.45f);
+            ObjectPoolManager.SpawnLightFlash(validSpawnPoint + Vector3.up * 1.5f, new Color(1f, 0.45f, 0.1f, 1f), 6.0f, 9.0f, 0.8f);
+
+            AudioClip clip = bossSpawnClip;
+            if (clip == null && GameProgressionManager.Instance != null)
+            {
+                clip = GameProgressionManager.Instance.bossSpawnClip;
+            }
+            if (clip != null)
+            {
+                ObjectPoolManager.Play3DSoundAtPoint(clip, validSpawnPoint + Vector3.up * 1.5f, 1.0f, 0.88f, 3.0f, 45f);
+            }
+        }
+        else if (prefab == enemyPrefab && !eh.isBoss)
+        {
+            newEnemy.transform.localScale = Vector3.one;
+        }
+
+        NavMeshAgent agent = newEnemy.GetComponent<NavMeshAgent>();
+        if (agent != null)
+        {
+            agent.Warp(validSpawnPoint);
+            agent.isStopped = false;
+        }
+
+        activeEnemies.Add(newEnemy);
+    }
+
+    private bool TryFindValidSpawnPoint(out Vector3 validSpawnPoint)
+    {
+        validSpawnPoint = Vector3.zero;
+        float minDistSqr = minDistanceFromPlayer * minDistanceFromPlayer;
+
         for (int i = 0; i < 20; i++)
         {
-            // 1. Генерируем случайную точку в прямоугольнике
             Vector3 currentCenter = transform.position + areaCenter;
             float randomX = Random.Range(currentCenter.x - areaSize.x / 2f, currentCenter.x + areaSize.x / 2f);
             float randomZ = Random.Range(currentCenter.z - areaSize.z / 2f, currentCenter.z + areaSize.z / 2f);
 
-            Vector3 rayOrigin = new Vector3(randomX, areaCenter.y + 100f, randomZ);
+            Vector3 rayOrigin = new Vector3(randomX, currentCenter.y + 100f, randomZ);
 
-            // 2. Пускаем луч вниз
             if (Physics.Raycast(rayOrigin, Vector3.down, out RaycastHit hit, 200f, terrainLayer))
             {
-                // ПРОВЕРКА 1: Попали строго в Terrain, а не в камень, мост или дерево
-                if (hit.collider.GetComponent<Terrain>() != null || hit.collider is TerrainCollider)
+                if (hit.collider is TerrainCollider || hit.collider.GetComponent<Terrain>() != null)
                 {
                     Vector3 potentialPoint = hit.point;
 
-                    // ПРОВЕРКА 2: Расстояние до игрока больше минимального радиуса
                     if (playerTransform != null)
                     {
-                        float distanceToPlayer = Vector3.Distance(potentialPoint, playerTransform.position);
-                        if (distanceToPlayer < minDistanceFromPlayer)
+                        if ((potentialPoint - playerTransform.position).sqrMagnitude < minDistSqr)
                         {
-                            continue; // Слишком близко к игроку, пробуем следующую случайную точку
+                            continue;
                         }
                     }
 
                     validSpawnPoint = potentialPoint;
-                    foundValidPoint = true;
-                    break; // Нашли корректную точку, выходим из цикла
+                    return true;
                 }
             }
         }
 
-        // 3. Создаем врага, если точка найдена
-        if (foundValidPoint)
-        {
-            GameObject newEnemy = Instantiate(enemyPrefab, validSpawnPoint, Quaternion.identity);
-            activeEnemies.Add(newEnemy);
-            Debug.Log($"[Spawner] Враг заспавнен на Terrain в точке: {validSpawnPoint}");
-        }
-        else
-        {
-            Debug.LogWarning("[Spawner] Не удалось найти валидную точку на Terrain (все точки слишком близко или вне земли).");
-        }
+        return false;
     }
 
-    // Отрисовка зон в редакторе (зеленая рамка спавна, красный радиус игрока)
     private void OnDrawGizmosSelected()
     {
         Gizmos.color = Color.green;
-        // Рисуем куб относительно позиции объекта EnemySpawner
         Gizmos.DrawWireCube(transform.position + areaCenter, new Vector3(areaSize.x, 5f, areaSize.z));
 
         if (playerTransform != null)

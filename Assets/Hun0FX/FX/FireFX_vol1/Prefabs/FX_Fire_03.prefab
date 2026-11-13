@@ -2600,7 +2600,7 @@ GameObject:
   - component: {fileID: 2580107768103172412}
   - component: {fileID: 8256470835940601885}
   - component: {fileID: 2124697240158516567}
-  - component: {fileID: -6803182979782933952}
+  - component: {fileID: 5839104729184756102}
   m_Layer: 0
   m_Name: FX_Fire_03
   m_TagString: Untagged
@@ -5062,20 +5062,6 @@ SphereCollider:
   serializedVersion: 3
   m_Radius: 0.5
   m_Center: {x: 0, y: 0, z: 0}
---- !u!114 &-6803182979782933952
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 2972392977303283589}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 1fb9a3bf4490a564a830e441ea69a5e5, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::FireballImpact
-  explosionEffectPrefab: {fileID: 2527298531764070780, guid: 2bddad797c2838042a856f26f2f43f67, type: 3}
-  lifetime: 1
 --- !u!1 &2972392977518692226
 GameObject:
   m_ObjectHideFlags: 0
@@ -14655,3 +14641,27 @@ ParticleSystemRenderer:
   m_MeshWeighting1: 1
   m_MeshWeighting2: 1
   m_MeshWeighting3: 1
+--- !u!114 &5839104729184756102
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 2972392977303283589}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 1fb9a3bf4490a564a830e441ea69a5e5, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::FireballImpact
+  damage: 50
+  lifetime: 5
+  sphereCastRadius: 0.3
+  hitLayers:
+    serializedVersion: 2
+    m_Bits: 4294967291
+  explosionEffectPrefab: {fileID: 7607841488155974854, guid: ba3421ba5a7c1654cbf175aa232f24b8, type: 3}
+  explosionDuration: 1.5
+  flightLoopClip: {fileID: 8300000, guid: c91fcf414acc0344cb03b13996f1bf3b, type: 3}
+  flightVolume: 0.75
+  explosionClip: {fileID: 8300000, guid: a652877b012108e41871f867ada9f176, type: 3}
+  explosionVolume: 1

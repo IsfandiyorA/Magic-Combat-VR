@@ -126,3 +126,9 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::ShieldFollow
   offset: {x: 0, y: -0.5, z: 0}
+  shieldActivateClip: {fileID: 8300000, guid: 00e4eb96f4f6cc249a632e4027644cad, type: 3}
+  activateVolume: 0.9
+  shieldLoopClip: {fileID: 8300000, guid: d1afd3f4d23c24f418ffc315afb04965, type: 3}
+  loopVolume: 0.55
+  shieldBlockHitClip: {fileID: 8300000, guid: b7b5a6156961bac44a67504d42ce6fcf, type: 3}
+  blockHitVolume: 0.95
