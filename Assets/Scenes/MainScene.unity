@@ -7784,14 +7784,14 @@ RectTransform:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 921101133}
-  m_LocalRotation: {x: -0, y: -0, z: -0, w: 1}
+  m_LocalRotation: {x: 0.7071068, y: 0, z: 0, w: 0.7071068}
   m_LocalPosition: {x: 0, y: 0, z: -0.05}
   m_LocalScale: {x: 0.001, y: 0.001, z: 0.001}
   m_ConstrainProportionsScale: 0
   m_Children:
   - {fileID: 1225359342}
   m_Father: {fileID: 86118888}
-  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+  m_LocalEulerAnglesHint: {x: 90, y: 0, z: 0}
   m_AnchorMin: {x: 0, y: 0}
   m_AnchorMax: {x: 0, y: 0}
   m_AnchoredPosition: {x: 0, y: 0.08}
@@ -10187,15 +10187,19 @@ MonoBehaviour:
   frostCooldownFill: {fileID: 0}
   expBarFill: {fileID: 0}
   wristStatsText: {fileID: 0}
+  dangerBehindText: {fileID: 0}
   leftHandOrbRenderer: {fileID: 0}
+  backThreatDistance: 2.5
+  backThreatAngleThreshold: 110
+  backThreatGrowlClip: {fileID: 8300000, guid: 21c4a490b24ba2045bc815f7626a40ef, type: 3}
   playerHurtClip: {fileID: 8300000, guid: 8b23b175a78d6b5458322e3a6c9905d0, type: 3}
   hurtVolume: 0.9
   shieldBlockClip: {fileID: 8300000, guid: b7b5a6156961bac44a67504d42ce6fcf, type: 3}
   shieldBlockVolume: 0.95
   playerHealClip: {fileID: 8300000, guid: cfce0cea076109f478783201b2a9f57f, type: 3}
   healVolume: 0.9
-  forestAmbientClip: {fileID: 8300000, guid: c91fcf414acc0344cb03b13996f1bf3b, type: 3}
-  ambientVolume: 0.35
+  forestAmbientClip: {fileID: 8300000, guid: b05e2cb04722a6a44957113232ce5051, type: 3}
+  ambientVolume: 0.115
 --- !u!114 &1243393190
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -10212,12 +10216,16 @@ MonoBehaviour:
   gestureCaster: {fileID: 883862215}
   enemySpawner: {fileID: 326232523}
   rightHandRayOrigin: {fileID: 1648848310}
+  expGemPrefab: {fileID: 7063743252289416628, guid: f9368726f996fae4a9cedf84c01a2ff0, type: 3}
+  bossExpGemPrefab: {fileID: 2197940631385660832, guid: 1e4916ec0aa669648804ed196ece8fe3, type: 3}
+  healthRunePrefab: {fileID: 679864369103879499, guid: 7c857df6f3a0c364997001a2dc84dbcf, type: 3}
   baseOrcExpReward: 20
   bossExpOrbCount: 5
   startingExpToLevel: 100
   expIncreasePerLevel: 40
   healthRuneDropChance: 0.2
   healthRuneHealAmount: 30
+  killStreakWindow: 3.5
   currentDifficulty: 1
   altarMenuCanvas: {fileID: 0}
   upgradeMenuCanvas: {fileID: 0}
@@ -17096,13 +17104,13 @@ RectTransform:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 2131341804}
-  m_LocalRotation: {x: 0.64638656, y: -0, z: -0, w: 0.7630101}
+  m_LocalRotation: {x: 0.01399068, y: -0, z: -0, w: 0.9999021}
   m_LocalPosition: {x: 0, y: 0, z: 0}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
   m_Father: {fileID: 1225359342}
-  m_LocalEulerAnglesHint: {x: 80.539, y: 0, z: 0}
+  m_LocalEulerAnglesHint: {x: 1.603, y: 0, z: 0}
   m_AnchorMin: {x: 0, y: 0}
   m_AnchorMax: {x: 1, y: 1}
   m_AnchoredPosition: {x: 0, y: 0}

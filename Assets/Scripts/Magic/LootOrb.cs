@@ -1,8 +1,9 @@
 using UnityEngine;
 
 /// <summary>
-/// Выпадающий лут: Сфера опыта (EXP Orb, 20 EXP) или Руна восполнения здоровья (Health Rune, +30 HP).
-/// Парит над землёй, вращается, притягивается к игроку в радиусе 5-7 метров и подбирается с 3D-звуком.
+/// Collectible loot drop: Experience Orb (EXP, 20 EXP) or Health Rune (+30 HP).
+/// Uses 3D gem prefabs from "Simple Gems and Items Ultimate Animated Customizable Pack" (BTM_Assets)
+/// with URP/Lit material conversion and procedural fallback.
 /// </summary>
 public class LootOrb : MonoBehaviour
 {
@@ -12,13 +13,22 @@ public class LootOrb : MonoBehaviour
         HealthRune
     }
 
-    [Header("Тип и параметры лута")]
+    public static GameObject DefaultExpGemPrefab;
+    public static GameObject DefaultBossExpGemPrefab;
+    public static GameObject DefaultHealthRunePrefab;
+
+    [Header("Loot Type & Values")]
     public LootType lootType = LootType.ExperienceOrb;
     public int expAmount = 20;
     public float healAmount = 30f;
 
-    [Header("Притяжение (Магнит) и Парение")]
-    [Tooltip("Радиус притяжения к игроку (5–7 метров для сфер опыта)")]
+    [Header("3D Gem Prefabs (Simple Gems Pack)")]
+    public GameObject expGemPrefab;
+    public GameObject bossExpGemPrefab;
+    public GameObject healthRunePrefab;
+
+    [Header("Magnet & Hover Settings")]
+    [Tooltip("Magnet attraction radius toward player (5-7 meters)")]
     public float magnetRadius = 6.2f;
     public float pickupDistance = 0.75f;
     public float maxMagnetSpeed = 14f;
@@ -28,7 +38,7 @@ public class LootOrb : MonoBehaviour
     public float rotationSpeed = 120f;
     public float lifetime = 35f;
 
-    [Header("3D Звук подбора")]
+    [Header("3D Pickup Audio")]
     public AudioClip pickupSound;
     [Range(0f, 1f)] public float pickupVolume = 0.9f;
 
@@ -37,13 +47,15 @@ public class LootOrb : MonoBehaviour
     private float currentPullSpeed;
     private Transform visualRoot;
     private Light orbLight;
-    private Renderer orbRenderer;
+    private Renderer fallbackOrbRenderer;
+    private GameObject activeGemInstance;
     private bool isInitialized;
 
     private static Material expOrbMaterial;
     private static Material healRuneMaterial;
     private static Mesh sharedSphereMesh;
     private static Mesh sharedCubeMesh;
+    private static Shader cachedUrpLitShader;
 
     public void InitLoot(LootType type, Vector3 dropPosition, int expVal, float healVal, AudioClip soundClip, bool isBigBossOrb = false)
     {
@@ -70,6 +82,11 @@ public class LootOrb : MonoBehaviour
 
         gameObject.layer = 2; // Ignore Raycast
 
+        if (cachedUrpLitShader == null)
+        {
+            cachedUrpLitShader = Shader.Find("Universal Render Pipeline/Lit");
+        }
+
         if (sharedSphereMesh == null)
         {
             GameObject tempSphere = GameObject.CreatePrimitive(PrimitiveType.Sphere);
@@ -87,7 +104,7 @@ public class LootOrb : MonoBehaviour
         if (expOrbMaterial == null)
         {
             Shader sh = Shader.Find("Universal Render Pipeline/Unlit");
-            if (sh == null) sh = Shader.Find("Universal Render Pipeline/Lit");
+            if (sh == null) sh = cachedUrpLitShader;
             if (sh == null) sh = Shader.Find("Sprites/Default");
             expOrbMaterial = new Material(sh);
             expOrbMaterial.color = new Color(0.28f, 0.85f, 1.0f, 1f);
@@ -96,7 +113,7 @@ public class LootOrb : MonoBehaviour
         if (healRuneMaterial == null)
         {
             Shader sh = Shader.Find("Universal Render Pipeline/Unlit");
-            if (sh == null) sh = Shader.Find("Universal Render Pipeline/Lit");
+            if (sh == null) sh = cachedUrpLitShader;
             if (sh == null) sh = Shader.Find("Sprites/Default");
             healRuneMaterial = new Material(sh);
             healRuneMaterial.color = new Color(0.25f, 1.0f, 0.45f, 1f);
@@ -109,9 +126,9 @@ public class LootOrb : MonoBehaviour
 
         MeshFilter mf = meshObj.AddComponent<MeshFilter>();
         mf.sharedMesh = sharedSphereMesh;
-        orbRenderer = meshObj.AddComponent<MeshRenderer>();
-        orbRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-        orbRenderer.receiveShadows = false;
+        fallbackOrbRenderer = meshObj.AddComponent<MeshRenderer>();
+        fallbackOrbRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        fallbackOrbRenderer.receiveShadows = false;
 
         GameObject lightObj = new GameObject("LootGlowLight");
         lightObj.layer = 2;
@@ -125,21 +142,100 @@ public class LootOrb : MonoBehaviour
 
     private void ApplyVisualStyle(LootType type, bool isBigBossOrb)
     {
-        MeshFilter mf = visualRoot != null ? visualRoot.GetComponent<MeshFilter>() : null;
+        if (activeGemInstance != null)
+        {
+            Destroy(activeGemInstance);
+            activeGemInstance = null;
+        }
+
+        GameObject gemPrefab = null;
+        if (type == LootType.HealthRune)
+        {
+            gemPrefab = healthRunePrefab != null ? healthRunePrefab : DefaultHealthRunePrefab;
+        }
+        else
+        {
+            if (isBigBossOrb)
+            {
+                gemPrefab = bossExpGemPrefab != null ? bossExpGemPrefab : DefaultBossExpGemPrefab;
+            }
+            if (gemPrefab == null)
+            {
+                gemPrefab = expGemPrefab != null ? expGemPrefab : DefaultExpGemPrefab;
+            }
+        }
+
+        if (gemPrefab != null && visualRoot != null)
+        {
+            if (fallbackOrbRenderer != null) fallbackOrbRenderer.enabled = false;
+
+            visualRoot.localScale = Vector3.one;
+            visualRoot.localRotation = Quaternion.identity;
+
+            activeGemInstance = Instantiate(gemPrefab, visualRoot);
+            activeGemInstance.name = "Gem3DVisual";
+            activeGemInstance.layer = 2;
+            activeGemInstance.transform.localPosition = Vector3.zero;
+            activeGemInstance.transform.localRotation = Quaternion.identity;
+
+            float gemScale = (type == LootType.ExperienceOrb)
+                ? (isBigBossOrb ? 0.50f : 0.34f)
+                : 0.40f;
+            activeGemInstance.transform.localScale = Vector3.one * gemScale;
+
+            // Disable any colliders or built-in SimpleGemsAnim on the instantiated gem model
+            Collider[] cols = activeGemInstance.GetComponentsInChildren<Collider>(true);
+            for (int i = 0; i < cols.Length; i++)
+            {
+                if (cols[i] != null) cols[i].enabled = false;
+            }
+
+            MonoBehaviour[] behaviours = activeGemInstance.GetComponentsInChildren<MonoBehaviour>(true);
+            for (int i = 0; i < behaviours.Length; i++)
+            {
+                if (behaviours[i] != null && behaviours[i].GetType().Name == "SimpleGemsAnim")
+                {
+                    behaviours[i].enabled = false;
+                }
+            }
+
+            // Ensure all gem materials use Universal Render Pipeline/Lit if any use Standard
+            UpgradeRenderersToUrpLit(activeGemInstance);
+        }
+        else
+        {
+            // Fallback primitive mesh if prefab is not assigned
+            if (fallbackOrbRenderer != null) fallbackOrbRenderer.enabled = true;
+            MeshFilter mf = visualRoot != null ? visualRoot.GetComponent<MeshFilter>() : null;
+
+            if (type == LootType.ExperienceOrb)
+            {
+                if (mf != null) mf.sharedMesh = sharedSphereMesh;
+                if (fallbackOrbRenderer != null) fallbackOrbRenderer.sharedMaterial = expOrbMaterial;
+
+                float scale = isBigBossOrb ? 0.36f : 0.22f;
+                if (visualRoot != null)
+                {
+                    visualRoot.localScale = new Vector3(scale, scale, scale);
+                    visualRoot.localRotation = Quaternion.identity;
+                }
+            }
+            else
+            {
+                if (mf != null) mf.sharedMesh = sharedCubeMesh;
+                if (fallbackOrbRenderer != null) fallbackOrbRenderer.sharedMaterial = healRuneMaterial;
+
+                if (visualRoot != null)
+                {
+                    visualRoot.localScale = new Vector3(0.26f, 0.38f, 0.26f);
+                    visualRoot.localRotation = Quaternion.Euler(45f, 0f, 45f);
+                }
+            }
+        }
 
         if (type == LootType.ExperienceOrb)
         {
             magnetRadius = 6.2f;
-            if (mf != null) mf.sharedMesh = sharedSphereMesh;
-            if (orbRenderer != null) orbRenderer.sharedMaterial = expOrbMaterial;
-
-            float scale = isBigBossOrb ? 0.36f : 0.22f;
-            if (visualRoot != null)
-            {
-                visualRoot.localScale = new Vector3(scale, scale, scale);
-                visualRoot.localRotation = Quaternion.identity;
-            }
-
             if (orbLight != null)
             {
                 orbLight.color = new Color(0.25f, 0.82f, 1f, 1f);
@@ -147,23 +243,42 @@ public class LootOrb : MonoBehaviour
                 orbLight.range = isBigBossOrb ? 3.8f : 2.5f;
             }
         }
-        else // HealthRune (Руна восполнения здоровья — светящийся изумрудно-золотой ромб/руна)
+        else
         {
             magnetRadius = 5.5f;
-            if (mf != null) mf.sharedMesh = sharedCubeMesh;
-            if (orbRenderer != null) orbRenderer.sharedMaterial = healRuneMaterial;
-
-            if (visualRoot != null)
-            {
-                visualRoot.localScale = new Vector3(0.26f, 0.38f, 0.26f);
-                visualRoot.localRotation = Quaternion.Euler(45f, 0f, 45f);
-            }
-
             if (orbLight != null)
             {
                 orbLight.color = new Color(0.35f, 1f, 0.45f, 1f);
                 orbLight.intensity = 2.8f;
                 orbLight.range = 3.2f;
+            }
+        }
+    }
+
+    private static void UpgradeRenderersToUrpLit(GameObject root)
+    {
+        if (root == null) return;
+        if (cachedUrpLitShader == null)
+        {
+            cachedUrpLitShader = Shader.Find("Universal Render Pipeline/Lit");
+        }
+        if (cachedUrpLitShader == null) return;
+
+        Renderer[] renderers = root.GetComponentsInChildren<Renderer>(true);
+        for (int i = 0; i < renderers.Length; i++)
+        {
+            Renderer r = renderers[i];
+            if (r == null) continue;
+            Material[] mats = r.sharedMaterials;
+            for (int m = 0; m < mats.Length; m++)
+            {
+                Material mat = mats[m];
+                if (mat != null && mat.shader != null && mat.shader.name == "Standard")
+                {
+                    Color oldColor = mat.HasProperty("_Color") ? mat.GetColor("_Color") : Color.white;
+                    mat.shader = cachedUrpLitShader;
+                    if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", oldColor);
+                }
             }
         }
     }
@@ -176,7 +291,6 @@ public class LootOrb : MonoBehaviour
             return;
         }
 
-        // Вращение руны/сферы
         if (visualRoot != null)
         {
             if (lootType == LootType.HealthRune)
@@ -204,7 +318,6 @@ public class LootOrb : MonoBehaviour
 
         if (dist <= magnetRadius)
         {
-            // Притяжение к игроку с плавным ускорением
             float t = 1f - Mathf.Clamp01(dist / magnetRadius);
             currentPullSpeed = Mathf.MoveTowards(currentPullSpeed, maxMagnetSpeed, (16f + t * 22f) * Time.deltaTime);
             transform.position += (toPlayer / dist) * (currentPullSpeed * Time.deltaTime);
@@ -230,10 +343,13 @@ public class LootOrb : MonoBehaviour
 
     private void CollectLoot(Vector3 collectPos)
     {
+        float streakPitchBonus = 0f;
+
         if (lootType == LootType.ExperienceOrb)
         {
             if (GameProgressionManager.Instance != null)
             {
+                streakPitchBonus = GameProgressionManager.Instance.KillStreakPitchBonus;
                 GameProgressionManager.Instance.AddExperience(expAmount);
             }
 
@@ -257,8 +373,11 @@ public class LootOrb : MonoBehaviour
 
         if (pickupSound != null)
         {
-            float pitch = lootType == LootType.ExperienceOrb ? Random.Range(1.05f, 1.25f) : Random.Range(0.95f, 1.08f);
-            ObjectPoolManager.Play3DSoundAtPoint(pickupSound, collectPos, pickupVolume, pitch, 1.2f, 18f);
+            float basePitch = lootType == LootType.ExperienceOrb
+                ? Random.Range(1.02f, 1.12f) + streakPitchBonus
+                : Random.Range(0.95f, 1.08f);
+            float finalPitch = Mathf.Clamp(basePitch, 0.8f, 1.95f);
+            ObjectPoolManager.Play3DSoundAtPoint(pickupSound, collectPos, pickupVolume, finalPitch, 1.2f, 18f);
         }
 
         Despawn();

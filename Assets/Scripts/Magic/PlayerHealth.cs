@@ -1,45 +1,57 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.SceneManagement;
 
 public class PlayerHealth : MonoBehaviour
 {
-    [Header("Параметры Здоровья")]
+    [Header("Health Settings")]
     public float maxHealth = 100f;
     private float baseStartingMaxHealth = 100f;
     private float currentHealth;
 
-    [Header("UI Игрока (На левом запястье)")]
-    public Image playerHealthFill; // Ссылка на Image (Fill) полоски здоровья
+    [Header("Player Wrist UI (Left Wrist)")]
+    public Image playerHealthFill;
     public Color fullHealthColor = new Color(0.15f, 0.9f, 0.25f, 1f);
     public Color lowHealthColor = new Color(0.95f, 0.15f, 0.15f, 1f);
 
-    [Header("UI Индикаторы Способностей, Опыта и Счёта (На левом запястье)")]
-    public Image lightningChargeFill; // Полоска заряда/КД Молнии
-    public Image frostCooldownFill;   // Полоска готовности/КД Заморозки
-    public Image expBarFill;          // Полоска опыта (EXP)
-    public Text wristStatsText;       // Счётчик уровня и убийств (Score Bar)
-    public Renderer leftHandOrbRenderer; // Кристалл/сфера на левой руке (светится по готовности)
+    [Header("Ability, EXP, Kill Streak & Back-Threat Indicators (Left Wrist)")]
+    public Image lightningChargeFill;
+    public Image frostCooldownFill;
+    public Image expBarFill;
+    public Text wristStatsText;
+    public Text dangerBehindText;
+    public Renderer leftHandOrbRenderer;
 
-    [Header("Звуки Игрока и Окружения (AudioClips)")]
-    [Tooltip("Звук получения урона игроком")]
+    [Header("VR Back-Threat Indicator Settings")]
+    [Tooltip("Distance threshold for rear threat detection (2.5m)")]
+    public float backThreatDistance = 2.5f;
+    [Tooltip("Minimum angle from Main Camera forward to count as behind (110 degrees)")]
+    public float backThreatAngleThreshold = 110f;
+    [Tooltip("Warning growl played behind player when an orc approaches from behind")]
+    public AudioClip backThreatGrowlClip;
+
+    [Header("Player & Environment Audio (AudioClips)")]
+    [Tooltip("Player hurt sound")]
     public AudioClip playerHurtClip;
     [Range(0f, 1f)] public float hurtVolume = 0.9f;
 
-    [Tooltip("Звук удара орка по магическому щиту (когда щит блокирует урон)")]
+    [Tooltip("Sound when an orc hits the active magic shield")]
     public AudioClip shieldBlockClip;
     [Range(0f, 1f)] public float shieldBlockVolume = 0.95f;
 
-    [Tooltip("Звук исцеления игрока руной или улучшением")]
+    [Tooltip("Sound when player is healed by a Health Rune or upgrade")]
     public AudioClip playerHealClip;
     [Range(0f, 1f)] public float healVolume = 0.9f;
 
-    [Tooltip("Фоновый эмбиент леса/ветра на сцене (зацикленный)")]
+    [Tooltip("Looping forest/wind ambient sound")]
     public AudioClip forestAmbientClip;
     [Range(0f, 1f)] public float ambientVolume = 0.35f;
 
     private AudioSource ambientAudioSource;
     private MaterialPropertyBlock orbPropertyBlock;
+    private float backThreatAlertCooldown = 0f;
+
     private static readonly int BaseColorPropId = Shader.PropertyToID("_BaseColor");
     private static readonly int ColorPropId = Shader.PropertyToID("_Color");
     private static readonly int EmissionColorPropId = Shader.PropertyToID("_EmissionColor");
@@ -71,6 +83,11 @@ public class PlayerHealth : MonoBehaviour
         UpdateHealthUI();
     }
 
+    private void Update()
+    {
+        UpdateBackThreatIndicator();
+    }
+
     private void EnsureProgressionManagerExists()
     {
         if (GameProgressionManager.Instance == null && Object.FindAnyObjectByType<GameProgressionManager>() == null)
@@ -97,7 +114,7 @@ public class PlayerHealth : MonoBehaviour
         ambientAudioSource.clip = forestAmbientClip;
         ambientAudioSource.loop = true;
         ambientAudioSource.playOnAwake = true;
-        ambientAudioSource.spatialBlend = 0f; // Общий обволакивающий эмбиент леса/ветра
+        ambientAudioSource.spatialBlend = 0f;
         ambientAudioSource.volume = ambientVolume;
         if (!ambientAudioSource.isPlaying)
         {
@@ -106,8 +123,100 @@ public class PlayerHealth : MonoBehaviour
     }
 
     /// <summary>
-    /// Восстанавливает здоровье игрока при подборе Руны лечения (+30 HP) со звуком и эффектом.
+    /// VR Back-Threat Indicator: pulses "DANGER BEHIND!" on the wrist HUD, plays a 3D growl behind the player,
+    /// and triggers a short haptic pulse when any orc is within 2.5m and >110° from Main Camera forward.
     /// </summary>
+    private void UpdateBackThreatIndicator()
+    {
+        if (backThreatAlertCooldown > 0f)
+        {
+            backThreatAlertCooldown -= Time.deltaTime;
+        }
+
+        if (!GameProgressionManager.IsGameActive || GameProgressionManager.IsUpgradeMenuOpen || currentHealth <= 0f)
+        {
+            if (dangerBehindText != null && dangerBehindText.gameObject.activeSelf)
+            {
+                dangerBehindText.gameObject.SetActive(false);
+            }
+            return;
+        }
+
+        Transform head = Camera.main != null ? Camera.main.transform : transform;
+        Vector3 headPos = head.position;
+        Vector3 headForwardFlat = Vector3.ProjectOnPlane(head.forward, Vector3.up);
+        if (headForwardFlat.sqrMagnitude < 0.001f) headForwardFlat = Vector3.forward;
+        else headForwardFlat.Normalize();
+
+        float maxDistSqr = backThreatDistance * backThreatDistance;
+        bool threatBehind = false;
+        Vector3 threatWorldPos = Vector3.zero;
+        AudioClip fallbackOrcGrowl = null;
+
+        List<EnemyHealth> enemies = EnemyHealth.ActiveEnemies;
+        for (int i = 0; i < enemies.Count; i++)
+        {
+            EnemyHealth enemy = enemies[i];
+            if (enemy == null || !enemy.gameObject.activeInHierarchy) continue;
+
+            Vector3 toOrcFlat = enemy.transform.position - headPos;
+            toOrcFlat.y = 0f;
+            float distSqr = toOrcFlat.sqrMagnitude;
+            if (distSqr <= maxDistSqr && distSqr > 0.001f)
+            {
+                float angle = Vector3.Angle(headForwardFlat, toOrcFlat.normalized);
+                if (angle > backThreatAngleThreshold)
+                {
+                    threatBehind = true;
+                    threatWorldPos = enemy.transform.position;
+                    if (backThreatGrowlClip == null)
+                    {
+                        EnemyAttack atk = enemy.GetComponent<EnemyAttack>();
+                        if (atk != null && atk.chaseStepOrGrowlClip != null)
+                        {
+                            fallbackOrcGrowl = atk.chaseStepOrGrowlClip;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
+        if (dangerBehindText != null)
+        {
+            if (dangerBehindText.gameObject.activeSelf != threatBehind)
+            {
+                dangerBehindText.gameObject.SetActive(threatBehind);
+            }
+
+            if (threatBehind)
+            {
+                float pulseAlpha = 0.45f + 0.55f * Mathf.Abs(Mathf.Sin(Time.unscaledTime * 8.5f));
+                dangerBehindText.color = new Color(1f, 0.16f, 0.16f, pulseAlpha);
+            }
+        }
+
+        if (threatBehind && backThreatAlertCooldown <= 0f)
+        {
+            backThreatAlertCooldown = 2.0f;
+
+            AudioClip growl = backThreatGrowlClip != null ? backThreatGrowlClip : fallbackOrcGrowl;
+            if (growl != null)
+            {
+                ObjectPoolManager.Play3DSoundAtPoint(
+                    growl,
+                    threatWorldPos + Vector3.up * 1.2f,
+                    0.95f,
+                    Random.Range(0.85f, 0.98f),
+                    1.2f,
+                    18f
+                );
+            }
+
+            VRHaptics.SendBothHandsPulse(0.55f, 0.12f);
+        }
+    }
+
     public void Heal(float healAmount)
     {
         if (healAmount <= 0f || currentHealth <= 0f) return;
@@ -122,9 +231,6 @@ public class PlayerHealth : MonoBehaviour
         }
     }
 
-    /// <summary>
-    /// Улучшение «Жизненная сила»: повышает максимальное HP (+25) и мгновенно лечит игрока.
-    /// </summary>
     public void UpgradeMaxHealthAndHeal(float bonusMaxHealth, float instantHealAmount)
     {
         maxHealth += bonusMaxHealth;
@@ -139,13 +245,15 @@ public class PlayerHealth : MonoBehaviour
     {
         maxHealth = baseStartingMaxHealth;
         currentHealth = maxHealth;
+        backThreatAlertCooldown = 0f;
+        if (dangerBehindText != null) dangerBehindText.gameObject.SetActive(false);
         UpdateHealthUI();
     }
 
     /// <summary>
-    /// Обновляет полоску опыта (EXP), уровень и счётчик убийств (Score Bar) на левом запястье.
+    /// Updates EXP bar, Level, Kill Counter, and Kill Streak Multiplier on the left wrist HUD (in English).
     /// </summary>
-    public void UpdateProgressionUI(int level, float expFillRatio01, int kills, int bossSpawnInterval)
+    public void UpdateProgressionUI(int level, float expFillRatio01, int kills, int bossSpawnInterval, int killStreak = 0, float streakMultiplier = 1f)
     {
         if (expBarFill != null)
         {
@@ -154,30 +262,34 @@ public class PlayerHealth : MonoBehaviour
 
         if (wristStatsText != null)
         {
-            int intoCycle = bossSpawnInterval > 0 ? (kills % bossSpawnInterval) : 0;
-            wristStatsText.text = $"LVL {level} | УБИТО: {kills} | БОСС: {intoCycle}/{bossSpawnInterval}";
+            if (killStreak >= 2)
+            {
+                wristStatsText.text = $"LVL {level} | Kills: {kills} | Streak x{killStreak} ({streakMultiplier:0.##}x EXP)";
+            }
+            else
+            {
+                int intoCycle = bossSpawnInterval > 0 ? (kills % bossSpawnInterval) : 0;
+                wristStatsText.text = $"LVL {level} | Kills: {kills} | Boss: {intoCycle}/{bossSpawnInterval}";
+            }
         }
     }
 
-    /// <summary>
-    /// Обновляет полоски заряда/перезарядки Молнии и Заморозки на левом запястье и свечение сферы на левой руке.
-    /// </summary>
     public void UpdateAbilityCooldownUI(float lightningFillRatio, bool isLightningOnCooldown, bool isCastingLightning, float frostFillRatio, bool isFrostReady)
     {
         if (lightningChargeFill != null)
         {
             lightningChargeFill.fillAmount = Mathf.Clamp01(lightningFillRatio);
             lightningChargeFill.color = isLightningOnCooldown
-                ? new Color(0.45f, 0.35f, 0.75f, 0.85f) // Перезарядка (фиолетовый)
-                : new Color(0.25f, 0.78f, 1.0f, 1.0f);  // Активный заряд молнии (ярко-голубой)
+                ? new Color(0.45f, 0.35f, 0.75f, 0.85f)
+                : new Color(0.25f, 0.78f, 1.0f, 1.0f);
         }
 
         if (frostCooldownFill != null)
         {
             frostCooldownFill.fillAmount = Mathf.Clamp01(frostFillRatio);
             frostCooldownFill.color = isFrostReady
-                ? new Color(0.4f, 0.95f, 1.0f, 1.0f)    // Заморозка готова (ледяной бирюзовый)
-                : new Color(0.2f, 0.5f, 0.65f, 0.75f);  // Перезарядка заморозки
+                ? new Color(0.4f, 0.95f, 1.0f, 1.0f)
+                : new Color(0.2f, 0.5f, 0.65f, 0.75f);
         }
 
         if (leftHandOrbRenderer != null)
@@ -189,11 +301,11 @@ public class PlayerHealth : MonoBehaviour
             }
             else if (isLightningOnCooldown)
             {
-                orbColor = new Color(0.18f, 0.18f, 0.25f, 1f); // Гаснет на время КД
+                orbColor = new Color(0.18f, 0.18f, 0.25f, 1f);
             }
             else if (isFrostReady)
             {
-                orbColor = new Color(0.25f, 0.82f, 1.0f, 1f); // Светится при готовности
+                orbColor = new Color(0.25f, 0.82f, 1.0f, 1f);
             }
             else
             {
@@ -208,12 +320,8 @@ public class PlayerHealth : MonoBehaviour
         }
     }
 
-    /// <summary>
-    /// Вызывается при ударе орка по активному куполу щита (визуальная вспышка + 3D-звук блока + мощная вибрация обеих рук).
-    /// </summary>
     public void NotifyShieldBlockedAttack(Vector3 impactWorldPoint)
     {
-        // Мощная тактильная отдача обеих рук при блокировании удара щитом
         VRHaptics.PulseShieldBlock();
 
         if (ShieldFollow.ActiveShield != null)
@@ -237,7 +345,6 @@ public class PlayerHealth : MonoBehaviour
     {
         if (!GameProgressionManager.IsGameActive) return;
 
-        // Кэшированная проверка активного купола щита (без GameObject.FindWithTag)
         if (ShieldFollow.IsShieldActive)
         {
             Vector3 blockPoint = ShieldFollow.ActiveShield != null
@@ -250,10 +357,8 @@ public class PlayerHealth : MonoBehaviour
         currentHealth = Mathf.Clamp(currentHealth - damage, 0f, maxHealth);
         UpdateHealthUI();
 
-        // Мощная тактильная вибрация обеих рук при получении прямого урона
         VRHaptics.PulsePlayerDamaged();
 
-        // 3D-звук получения урона игроком
         if (playerHurtClip != null)
         {
             Vector3 headPos = Camera.main != null ? Camera.main.transform.position : transform.position;
@@ -312,7 +417,6 @@ public class PlayerHealth : MonoBehaviour
             ConfigureFilledBarImage(playerHealthFill);
         }
 
-        // Создаем компактные полоски индикации Молнии, Заморозки, Опыта (EXP) и Счёта убийств на левом запястье
         if (canvasTr != null)
         {
             RectTransform canvasRect = canvasTr.GetComponent<RectTransform>();
@@ -339,12 +443,19 @@ public class PlayerHealth : MonoBehaviour
             {
                 Transform sTr = canvasTr.Find("WristStatsText");
                 if (sTr != null) wristStatsText = sTr.GetComponent<Text>();
-                else wristStatsText = CreateWristText(canvasRect, "WristStatsText", new Vector2(0f, 22f), new Vector2(260f, 24f));
+                else wristStatsText = CreateWristText(canvasRect, "WristStatsText", new Vector2(0f, 22f), new Vector2(260f, 24f), "LVL 1 | Kills: 0 | Boss: 0/15", 14, new Color(1f, 0.95f, 0.7f, 1f));
+            }
+            if (dangerBehindText == null)
+            {
+                Transform dTr = canvasTr.Find("DangerBehindText");
+                if (dTr != null) dangerBehindText = dTr.GetComponent<Text>();
+                else dangerBehindText = CreateWristText(canvasRect, "DangerBehindText", new Vector2(0f, 42f), new Vector2(260f, 24f), "⚠ DANGER BEHIND! ⚠", 16, new Color(1f, 0.16f, 0.16f, 1f));
+                if (dangerBehindText != null) dangerBehindText.gameObject.SetActive(false);
             }
         }
     }
 
-    private Text CreateWristText(RectTransform parentCanvas, string objName, Vector2 anchoredOffset, Vector2 size)
+    private Text CreateWristText(RectTransform parentCanvas, string objName, Vector2 anchoredOffset, Vector2 size, string defaultContent, int fontSize, Color textColor)
     {
         GameObject textObj = new GameObject(objName, typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
         textObj.layer = 2;
@@ -359,14 +470,14 @@ public class PlayerHealth : MonoBehaviour
         Font f = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
         if (f == null) f = Resources.GetBuiltinResource<Font>("Arial.ttf");
         txt.font = f;
-        txt.fontSize = 14;
+        txt.fontSize = fontSize;
         txt.fontStyle = FontStyle.Bold;
         txt.alignment = TextAnchor.MiddleCenter;
-        txt.color = new Color(1f, 0.95f, 0.7f, 1f);
+        txt.color = textColor;
         txt.horizontalOverflow = HorizontalWrapMode.Overflow;
         txt.verticalOverflow = VerticalWrapMode.Overflow;
         txt.raycastTarget = false;
-        txt.text = "LVL 1 | УБИТО: 0 | БОСС: 0/15";
+        txt.text = defaultContent;
         return txt;
     }
 
@@ -419,7 +530,7 @@ public class PlayerHealth : MonoBehaviour
     private Image CreateWristCanvas(Transform leftHand, out Transform canvasTransform)
     {
         GameObject canvasObj = new GameObject("HP player", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler));
-        canvasObj.layer = 2; // Ignore Raycast
+        canvasObj.layer = 2;
         canvasTransform = canvasObj.transform;
 
         RectTransform canvasRect = canvasObj.GetComponent<RectTransform>();

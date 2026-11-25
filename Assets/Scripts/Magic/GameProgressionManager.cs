@@ -5,42 +5,36 @@ using UnityEngine.XR;
 using UnityEngine.InputSystem;
 
 /// <summary>
-/// Центральный менеджер прогрессии, опыта (EXP), уровней (Roguelike Level-Up с паузой Time.timeScale = 0),
-/// счётчика убийств (Score Bar), выпадения сфер опыта и рун лечения, сложности и интерактивного World Space меню.
+/// Central progression manager: EXP, Levels (Roguelike Level-Up with Time.timeScale = 0 pause),
+/// Kill Counter, Kill Streak Multiplier (3.5s window, up to 2.5x EXP & pickup audio pitch scaling),
+/// 3D Gem Loot drops (EXP & Health Runes), Difficulty settings, and full English World Space UI.
 /// </summary>
 public class GameProgressionManager : MonoBehaviour
 {
     public static GameProgressionManager Instance { get; private set; }
 
-    /// <summary>
-    /// Идёт ли сейчас активный бой (false — пока открыто стартовое меню алтаря или экран поражения).
-    /// </summary>
     public static bool IsGameActive => Instance == null || Instance.isRunActive;
-
-    /// <summary>
-    /// Стоит ли игра на паузе выбора карточек улучшений (Time.timeScale = 0).
-    /// </summary>
     public static bool IsUpgradeMenuOpen => Instance != null && Instance.isSelectingUpgrade;
 
     public enum GameDifficulty
     {
-        Easy = 0,     // Лёгкая: 75% HP орков, 85% скорости
-        Normal = 1,   // Нормальная: 100% HP, 100% скорости
-        Hardcore = 2  // Хардкор: 150% HP, 125% скорости
+        Easy = 0,     // 75% Orc HP, 85% Speed
+        Normal = 1,   // 100% Orc HP, 100% Speed
+        Hardcore = 2  // 150% Orc HP, 125% Speed
     }
 
     public enum UpgradeId
     {
-        FireballDamage,     // +25% к урону фаербола
-        FireballRadius,     // Увеличение радиуса взрыва фаербола (+35%)
-        DoubleFireball,     // Двойной фаербол
-        LightningDamage,    // +25% к периодическому урону молнии
-        LightningDuration,  // +2 секунды к длительности заряда молнии
-        ChainLightning,     // Цепная молния (перескакивает на соседних орков)
-        FrostDuration,      // +2 секунды к длительности заморозки
-        FrostCooldown,      // Уменьшение перезарядки заморозки на 25%
-        MaxHealthAndHeal,   // +25 к макс. HP и мгновенное лечение
-        ShieldDuration      // Увеличение длительности щита (+3 сек.)
+        FireballDamage,     // Fireball Damage +25%
+        FireballRadius,     // Explosion Radius +30%
+        DoubleFireball,     // Double Fireball
+        LightningDamage,    // Lightning Damage +25%
+        LightningDuration,  // Lightning Charge +2s
+        ChainLightning,     // Chain Lightning
+        FrostDuration,      // Frost Duration +2s
+        FrostCooldown,      // Frost Cooldown -25%
+        MaxHealthAndHeal,   // Max HP +25 & Heal
+        ShieldDuration      // Shield Duration +2s
     }
 
     private struct UpgradeDefinition
@@ -53,49 +47,70 @@ public class GameProgressionManager : MonoBehaviour
 
     private const string BestKillsPrefKey = "MagicVR_BestKills";
 
-    [Header("Ссылки на системы игрока и спавнер")]
+    [Header("Core References")]
     public PlayerHealth playerHealth;
     public GestureCaster gestureCaster;
     public EnemySpawner enemySpawner;
     public Transform rightHandRayOrigin;
 
-    [Header("Настройки опыта (EXP) и Рун лечения")]
+    [Header("3D Loot Gem Prefabs (Simple Gems Pack)")]
+    [Tooltip("Small blue/gold crystal for normal Orc EXP orbs")]
+    public GameObject expGemPrefab;
+    [Tooltip("Large crystal for Boss EXP orbs")]
+    public GameObject bossExpGemPrefab;
+    [Tooltip("Heart or green crystal for Health Rune")]
+    public GameObject healthRunePrefab;
+
+    [Header("EXP, Kill Streak & Health Rune Settings")]
     public int baseOrcExpReward = 20;
-    public int bossExpOrbCount = 5; // С Босса выпадает в 5 раз больше EXP (россыпь из 5 сфер)
+    public int bossExpOrbCount = 5;
     public int startingExpToLevel = 100;
     public int expIncreasePerLevel = 40;
     [Range(0f, 1f)] public float healthRuneDropChance = 0.20f;
     public float healthRuneHealAmount = 30f;
+    [Tooltip("Max time in seconds between consecutive kills to maintain Kill Streak")]
+    public float killStreakWindow = 3.5f;
 
-    [Header("Сложность (Лёгкая / Нормальная / Хардкор)")]
+    [Header("Difficulty (Easy / Normal / Hard)")]
     public GameDifficulty currentDifficulty = GameDifficulty.Normal;
 
-    [Header("Опциональные ссылки на World Space UI (создаются автоматически, если пусто)")]
+    [Header("World Space UI Canvases (Auto-created if empty)")]
     public Canvas altarMenuCanvas;
     public Canvas upgradeMenuCanvas;
 
-    [Header("3D Звуки Прогрессии, Рун и Меню")]
-    [Tooltip("Звук подбора сферы опыта (EXP)")]
+    [Header("3D Audio Clips")]
     public AudioClip expPickupClip;
-    [Tooltip("Звук подбора руны лечения (+30 HP)")]
     public AudioClip healthRunePickupClip;
-    [Tooltip("Звук повышения уровня (Level Up)")]
     public AudioClip levelUpClip;
-    [Tooltip("Звук нажатия на карточку улучшения или кнопку в меню")]
     public AudioClip uiClickClip;
-    [Tooltip("Звук появления Босса")]
     public AudioClip bossSpawnClip;
-    [Tooltip("Звук поражения игрока")]
     public AudioClip gameOverClip;
 
-    // Текущая статистика забега
+    // Run statistics
     public int CurrentLevel { get; private set; } = 1;
     public int CurrentExp { get; private set; } = 0;
     public int ExpToNextLevel { get; private set; } = 100;
     public int CurrentKills { get; private set; } = 0;
     public int BestKills { get; private set; } = 0;
 
-    // Множители сложности для орков
+    // Kill Streak state (paused automatically when Time.timeScale == 0)
+    public int CurrentKillStreak { get; private set; } = 0;
+    private float killStreakTimer = 0f;
+
+    /// <summary>
+    /// Each streak step above 1 adds +25% EXP up to 2.5x maximum.
+    /// </summary>
+    public float KillStreakExpMultiplier => CurrentKillStreak <= 1
+        ? 1.0f
+        : Mathf.Min(2.5f, 1.0f + (CurrentKillStreak - 1) * 0.25f);
+
+    /// <summary>
+    /// Smoothly raises crystal pickup audio pitch with each streak step.
+    /// </summary>
+    public float KillStreakPitchBonus => CurrentKillStreak <= 1
+        ? 0f
+        : Mathf.Min(0.55f, (CurrentKillStreak - 1) * 0.09f);
+
     public float DifficultyHealthMultiplier => currentDifficulty switch
     {
         GameDifficulty.Easy => 0.75f,
@@ -115,86 +130,84 @@ public class GameProgressionManager : MonoBehaviour
     private bool isSelectingUpgrade = false;
     private int pendingLevelUps = 0;
 
-    // Пул объектов лута (EXP сферы и Руны лечения)
     private readonly Stack<LootOrb> lootPool = new Stack<LootOrb>(24);
     private readonly List<LootOrb> activeLootOrbs = new List<LootOrb>(32);
 
-    // Пул из 10 улучшений (выпадают 3 случайных)
+    // 10 English Upgrade Cards
     private static readonly UpgradeDefinition[] AllUpgrades = new UpgradeDefinition[]
     {
         new UpgradeDefinition
         {
             Id = UpgradeId.FireballDamage,
-            Title = "🔥 МОЩЬ ОГНЯ",
-            Description = "+25% к базовому урону\nФаербола",
+            Title = "🔥 Fireball Damage +25%",
+            Description = "Increases base Fireball\ndamage by +25%",
             AccentColor = new Color(1f, 0.42f, 0.15f, 1f)
         },
         new UpgradeDefinition
         {
             Id = UpgradeId.FireballRadius,
-            Title = "💥 ПИРОКЛАЗМ",
-            Description = "+35% к радиусу взрыва\nФаербола по площади",
+            Title = "💥 Explosion Radius +30%",
+            Description = "Increases Fireball AoE\nexplosion radius by +30%",
             AccentColor = new Color(1f, 0.55f, 0.18f, 1f)
         },
         new UpgradeDefinition
         {
             Id = UpgradeId.DoubleFireball,
-            Title = "☄️ ДВОЙНОЙ ФАЕРБОЛ",
-            Description = "+1 дополнительный снаряд\nпри каждом броске огня",
+            Title = "☄️ Double Fireball",
+            Description = "+1 extra Fireball projectile\non every fire cast",
             AccentColor = new Color(1f, 0.32f, 0.22f, 1f)
         },
         new UpgradeDefinition
         {
             Id = UpgradeId.LightningDamage,
-            Title = "⚡ ВЫСОКОЕ НАПРЯЖЕНИЕ",
-            Description = "+25% к периодическому\nурону Молнии",
+            Title = "⚡ Lightning Damage +25%",
+            Description = "Increases periodic\nLightning damage by +25%",
             AccentColor = new Color(0.25f, 0.78f, 1f, 1f)
         },
         new UpgradeDefinition
         {
             Id = UpgradeId.LightningDuration,
-            Title = "🔋 СВЕРХКОНДЕНСАТОР",
-            Description = "+2 сек. к длительности\nнепрерывного заряда Молнии",
+            Title = "🔋 Lightning Charge +2s",
+            Description = "+2s continuous Lightning\nstream duration",
             AccentColor = new Color(0.35f, 0.88f, 1f, 1f)
         },
         new UpgradeDefinition
         {
             Id = UpgradeId.ChainLightning,
-            Title = "🌩️ ЦЕПНАЯ МОЛНИЯ",
-            Description = "Разряд перескакивает ещё\nна +2 ближайших врагов",
+            Title = "🌩️ Chain Lightning",
+            Description = "Lightning arcs bounce to\n+2 nearby enemies",
             AccentColor = new Color(0.45f, 0.65f, 1f, 1f)
         },
         new UpgradeDefinition
         {
             Id = UpgradeId.FrostDuration,
-            Title = "❄️ ВЕЧНАЯ МЕРЗЛОТА",
-            Description = "+2 сек. к длительности\nполной Заморозки орков",
+            Title = "❄️ Frost Duration +2s",
+            Description = "+2s full Frost Nova\nfreeze duration on Orcs",
             AccentColor = new Color(0.3f, 0.95f, 1f, 1f)
         },
         new UpgradeDefinition
         {
             Id = UpgradeId.FrostCooldown,
-            Title = "🧊 ЛЕДЯНОЕ СЕРДЦЕ",
-            Description = "-25% времени перезарядки\nволны Заморозки",
+            Title = "🧊 Frost Cooldown -25%",
+            Description = "-25% Frost Nova\ncooldown time",
             AccentColor = new Color(0.2f, 0.85f, 0.95f, 1f)
         },
         new UpgradeDefinition
         {
             Id = UpgradeId.MaxHealthAndHeal,
-            Title = "💚 ЖИЗНЕННАЯ СИЛА",
-            Description = "+25 к макс. здоровью HP\nи мгновенное лечение",
+            Title = "💚 Max HP +25 & Heal",
+            Description = "+25 Max Health HP\nand instant healing",
             AccentColor = new Color(0.25f, 0.95f, 0.45f, 1f)
         },
         new UpgradeDefinition
         {
             Id = UpgradeId.ShieldDuration,
-            Title = "🛡️ ЭГИДА МАГА",
-            Description = "+3 сек. к времени действия\nмагического купола Щита",
+            Title = "🛡️ Shield Duration +2s",
+            Description = "+2s Magic Shield\ndome active duration",
             AccentColor = new Color(0.65f, 0.5f, 1f, 1f)
         }
     };
 
-    // Элементы World Space UI Алтаря (Старт / Поражение)
     private GameObject startPanelRoot;
     private GameObject gameOverPanelRoot;
     private Text altarTitleText;
@@ -204,7 +217,6 @@ public class GameProgressionManager : MonoBehaviour
     private RectTransform[] startMenuButtonRects;
     private RectTransform retryButtonRect;
 
-    // Элементы World Space UI выбора улучшений (Level-Up)
     private readonly UpgradeId[] currentOfferedUpgrades = new UpgradeId[3];
     private readonly RectTransform[] upgradeCardRects = new RectTransform[3];
     private readonly Image[] upgradeCardBgImages = new Image[3];
@@ -212,7 +224,6 @@ public class GameProgressionManager : MonoBehaviour
     private readonly Text[] upgradeCardDescTexts = new Text[3];
     private Text upgradeHeaderText;
 
-    // Луч-указка правой руки для гарантированного выбора карточек и кнопок в VR (в т.ч. при Time.timeScale = 0)
     private LineRenderer pointerLaser;
     private bool wasRightTriggerHeldLastFrame;
     private Font cachedFont;
@@ -229,6 +240,7 @@ public class GameProgressionManager : MonoBehaviour
         BestKills = PlayerPrefs.GetInt(BestKillsPrefKey, 0);
         ExpToNextLevel = startingExpToLevel;
 
+        SyncDefaultGemPrefabs();
         ResolveReferences();
         EnsurePointerLaser();
         EnsureAltarMenuUI();
@@ -237,9 +249,17 @@ public class GameProgressionManager : MonoBehaviour
 
     private void Start()
     {
+        SyncDefaultGemPrefabs();
         ResolveReferences();
         ShowStartAltarMenu();
         RefreshWristAndScoreUI();
+    }
+
+    private void SyncDefaultGemPrefabs()
+    {
+        if (expGemPrefab != null) LootOrb.DefaultExpGemPrefab = expGemPrefab;
+        if (bossExpGemPrefab != null) LootOrb.DefaultBossExpGemPrefab = bossExpGemPrefab;
+        if (healthRunePrefab != null) LootOrb.DefaultHealthRunePrefab = healthRunePrefab;
     }
 
     private void OnDestroy()
@@ -283,12 +303,29 @@ public class GameProgressionManager : MonoBehaviour
 
     private void Update()
     {
-        // Поддержка взаимодействия лучом правой руки + Trigger (работает всегда, включая Time.timeScale = 0)
+        UpdateKillStreakTimer();
         UpdateMenuLaserAndInput();
     }
 
+    private void UpdateKillStreakTimer()
+    {
+        // Pause-safe: Time.deltaTime is 0 when Time.timeScale == 0, and we also pause while selecting upgrades
+        if (!isRunActive || isGameOver || isSelectingUpgrade || Time.timeScale <= 0f) return;
+
+        if (CurrentKillStreak > 0)
+        {
+            killStreakTimer -= Time.deltaTime;
+            if (killStreakTimer <= 0f)
+            {
+                killStreakTimer = 0f;
+                CurrentKillStreak = 0;
+                RefreshWristAndScoreUI();
+            }
+        }
+    }
+
     // =========================================================================
-    // 1. СТАРТОВОЕ МЕНЮ АЛТАРЯ И ЭКРАН ПОРАЖЕНИЯ
+    // 1. START ALTAR MENU & GAME OVER SCREEN (ENGLISH UI)
     // =========================================================================
 
     public void ShowStartAltarMenu()
@@ -312,7 +349,7 @@ public class GameProgressionManager : MonoBehaviour
         UpdateDifficultyButtonsVisual();
         if (altarBestRecordText != null)
         {
-            altarBestRecordText.text = $"🏆 ЛУЧШИЙ РЕКОРД УБИЙСТВ: {BestKills}";
+            altarBestRecordText.text = $"🏆 Best Kills: {BestKills}";
         }
     }
 
@@ -346,13 +383,14 @@ public class GameProgressionManager : MonoBehaviour
     {
         PlayUIClickFeedback();
 
-        // Очищаем оставшихся врагов и сферы с прошлого забега
         ClearActiveEnemiesAndLoot();
 
         CurrentLevel = 1;
         CurrentExp = 0;
         ExpToNextLevel = startingExpToLevel;
         CurrentKills = 0;
+        CurrentKillStreak = 0;
+        killStreakTimer = 0f;
         pendingLevelUps = 0;
 
         isGameOver = false;
@@ -388,9 +426,6 @@ public class GameProgressionManager : MonoBehaviour
         RefreshWristAndScoreUI();
     }
 
-    /// <summary>
-    /// Вызывается из PlayerHealth, когда HP игрока падает до 0 (без мгновенного перезапуска сцены).
-    /// </summary>
     public void TriggerGameOver()
     {
         if (isGameOver) return;
@@ -398,6 +433,8 @@ public class GameProgressionManager : MonoBehaviour
         isGameOver = true;
         isRunActive = false;
         isSelectingUpgrade = false;
+        CurrentKillStreak = 0;
+        killStreakTimer = 0f;
         Time.timeScale = 1f;
 
         bool isNewRecord = false;
@@ -409,7 +446,6 @@ public class GameProgressionManager : MonoBehaviour
             isNewRecord = true;
         }
 
-        // Останавливаем всех живых орков на сцене
         List<EnemyHealth> enemies = EnemyHealth.ActiveEnemies;
         for (int i = 0; i < enemies.Count; i++)
         {
@@ -435,16 +471,16 @@ public class GameProgressionManager : MonoBehaviour
         {
             string diffName = currentDifficulty switch
             {
-                GameDifficulty.Easy => "Лёгкая",
-                GameDifficulty.Hardcore => "Хардкор",
-                _ => "Нормальная"
+                GameDifficulty.Easy => "Easy",
+                GameDifficulty.Hardcore => "Hard",
+                _ => "Normal"
             };
-            string recordTag = isNewRecord ? " (НОВЫЙ РЕКОРД!)" : "";
+            string recordTag = isNewRecord ? " (NEW RECORD!)" : "";
             gameOverStatsText.text =
-                $"Сложность: {diffName}\n" +
-                $"Достигнутый уровень: {CurrentLevel}\n" +
-                $"Убито орков за забег: {CurrentKills}\n" +
-                $"🏆 Лучший рекорд: {BestKills}{recordTag}";
+                $"Difficulty: {diffName}\n" +
+                $"Level Reached: {CurrentLevel}\n" +
+                $"Kills: {CurrentKills}\n" +
+                $"🏆 Best Record: {BestKills}{recordTag}";
         }
 
         if (gameOverClip != null)
@@ -478,12 +514,23 @@ public class GameProgressionManager : MonoBehaviour
     }
 
     // =========================================================================
-    // 2. СЧЁТЧИК УБИЙСТВ, СПАВН БОССА И ВЫПАДЕНИЕ ЛУТА (EXP + РУНА ЛЕЧЕНИЯ)
+    // 2. KILL COUNTER, KILL STREAK, BOSS SPAWN & LOOT DROPS
     // =========================================================================
 
     public void RegisterEnemyKill(Vector3 deathPosition, bool wasBoss, int customExpReward = 20, float customRuneChance = -1f)
     {
         CurrentKills++;
+
+        // Update Kill Streak (consecutive kills within 3.5 seconds)
+        if (killStreakTimer > 0f)
+        {
+            CurrentKillStreak++;
+        }
+        else
+        {
+            CurrentKillStreak = 1;
+        }
+        killStreakTimer = killStreakWindow;
 
         if (CurrentKills > BestKills)
         {
@@ -491,7 +538,7 @@ public class GameProgressionManager : MonoBehaviour
             PlayerPrefs.SetInt(BestKillsPrefKey, BestKills);
         }
 
-        // 1. Спавн сфер опыта (1 сфера по 20 EXP для обычного орка, 5 сфер для Босса)
+        // 1. Spawn EXP Gem Orbs (1 gem of 20 EXP for normal orc, 5 big gems for Boss)
         int orbCount = wasBoss ? Mathf.Max(1, bossExpOrbCount) : 1;
         int expPerOrb = customExpReward > 0 ? customExpReward : baseOrcExpReward;
 
@@ -503,7 +550,7 @@ public class GameProgressionManager : MonoBehaviour
             SpawnLootOrb(LootOrb.LootType.ExperienceOrb, deathPosition + offset, expPerOrb, 0f, expPickupClip, isBigBossOrb: wasBoss);
         }
 
-        // 2. Шанс 20% на выпадение Руны восполнения здоровья (+30 HP), с Босса — 100%
+        // 2. 20% chance for Health Rune (+30 HP), 100% from Boss
         float runeChance = customRuneChance >= 0f ? customRuneChance : healthRuneDropChance;
         if (wasBoss || Random.value <= runeChance)
         {
@@ -511,7 +558,7 @@ public class GameProgressionManager : MonoBehaviour
             SpawnLootOrb(LootOrb.LootType.HealthRune, deathPosition + runeOffset, 0, healthRuneHealAmount, healthRunePickupClip, isBigBossOrb: false);
         }
 
-        // 3. Проверка призыва Босса каждые N убийств (по умолчанию 15)
+        // 3. Check Boss spawn every N kills
         if (enemySpawner == null) enemySpawner = Object.FindAnyObjectByType<EnemySpawner>();
         if (enemySpawner != null)
         {
@@ -523,6 +570,8 @@ public class GameProgressionManager : MonoBehaviour
 
     public void SpawnLootOrb(LootOrb.LootType type, Vector3 position, int expVal, float healVal, AudioClip clip, bool isBigBossOrb = false)
     {
+        SyncDefaultGemPrefabs();
+
         LootOrb orb = null;
         while (lootPool.Count > 0 && orb == null)
         {
@@ -534,6 +583,10 @@ public class GameProgressionManager : MonoBehaviour
             GameObject go = new GameObject(type == LootOrb.LootType.ExperienceOrb ? "PooledExpOrb" : "PooledHealthRune");
             orb = go.AddComponent<LootOrb>();
         }
+
+        orb.expGemPrefab = expGemPrefab;
+        orb.bossExpGemPrefab = bossExpGemPrefab;
+        orb.healthRunePrefab = healthRunePrefab;
 
         if (!activeLootOrbs.Contains(orb))
         {
@@ -551,14 +604,15 @@ public class GameProgressionManager : MonoBehaviour
     }
 
     // =========================================================================
-    // 3. ОПЫТ (EXP), ПОВЫШЕНИЕ УРОВНЯ И ROGUELIKE ВЫБОР 3 КАРТОЧЕК УЛУЧШЕНИЙ
+    // 3. EXP, LEVEL-UP & ROGUELIKE 3-CARD SELECTION
     // =========================================================================
 
     public void AddExperience(int amount)
     {
         if (!isRunActive || isGameOver || amount <= 0) return;
 
-        CurrentExp += amount;
+        int scaledExp = Mathf.RoundToInt(amount * KillStreakExpMultiplier);
+        CurrentExp += Mathf.Max(1, scaledExp);
 
         while (CurrentExp >= ExpToNextLevel)
         {
@@ -582,14 +636,13 @@ public class GameProgressionManager : MonoBehaviour
         pendingLevelUps--;
 
         isSelectingUpgrade = true;
-        Time.timeScale = 0f; // Пауза игрового мира, отслеживание головы и рук в VR продолжает работать
+        Time.timeScale = 0f; // Pause game world while VR head/hand tracking remains active
 
-        // Выбираем 3 случайных неповторяющихся улучшения из пула 10 улучшений
         PickThreeRandomUpgrades();
 
         if (upgradeHeaderText != null)
         {
-            upgradeHeaderText.text = $"✨ НОВЫЙ УРОВЕНЬ {CurrentLevel}! ВЫБЕРИТЕ УЛУЧШЕНИЕ ✨";
+            upgradeHeaderText.text = "✨ Level Up! Choose an Upgrade ✨";
         }
 
         for (int i = 0; i < 3; i++)
@@ -605,7 +658,6 @@ public class GameProgressionManager : MonoBehaviour
 
         if (upgradeMenuCanvas != null)
         {
-            // Окно улучшений появляется на дистанции 1.5 м перед игроком на уровне глаз
             PlaceCanvasInFrontOfPlayer(upgradeMenuCanvas.transform, 1.5f, 0.0f);
             upgradeMenuCanvas.gameObject.SetActive(true);
         }
@@ -680,7 +732,7 @@ public class GameProgressionManager : MonoBehaviour
                 break;
 
             case UpgradeId.FireballRadius:
-                if (gestureCaster != null) gestureCaster.fireballExplosionRadiusMultiplier *= 1.35f;
+                if (gestureCaster != null) gestureCaster.fireballExplosionRadiusMultiplier *= 1.30f;
                 break;
 
             case UpgradeId.DoubleFireball:
@@ -712,7 +764,7 @@ public class GameProgressionManager : MonoBehaviour
                 break;
 
             case UpgradeId.ShieldDuration:
-                if (gestureCaster != null) gestureCaster.shieldDuration += 3.0f;
+                if (gestureCaster != null) gestureCaster.shieldDuration += 2.0f;
                 break;
         }
     }
@@ -724,7 +776,7 @@ public class GameProgressionManager : MonoBehaviour
         {
             float expRatio = ExpToNextLevel > 0 ? (float)CurrentExp / ExpToNextLevel : 0f;
             int bossInterval = enemySpawner != null ? Mathf.Max(1, enemySpawner.killsToSpawnBoss) : 15;
-            playerHealth.UpdateProgressionUI(CurrentLevel, expRatio, CurrentKills, bossInterval);
+            playerHealth.UpdateProgressionUI(CurrentLevel, expRatio, CurrentKills, bossInterval, CurrentKillStreak, KillStreakExpMultiplier);
         }
     }
 
@@ -750,7 +802,7 @@ public class GameProgressionManager : MonoBehaviour
     }
 
     // =========================================================================
-    // 4. ЛАЗЕРНЫЙ ЛУЧ ПРАВОЙ РУКИ ДЛЯ МЕНЮ И КАРТОЧЕК (РАБОТАЕТ И ПРИ TIME.TIMESCALE = 0)
+    // 4. RIGHT HAND LASER POINTER FOR MENUS & CARDS (WORKS AT TIME.TIMESCALE = 0)
     // =========================================================================
 
     private void EnsurePointerLaser()
@@ -784,7 +836,6 @@ public class GameProgressionManager : MonoBehaviour
             return;
         }
 
-        // Горячие клавиши для быстрого тестирования с клавиатуры в Editor
         if (Keyboard.current != null)
         {
             if (isSelectingUpgrade)
@@ -945,7 +996,7 @@ public class GameProgressionManager : MonoBehaviour
     }
 
     // =========================================================================
-    // 5. ГЕНЕРАЦИЯ WORLD SPACE UI АЛТАРЯ И ОКНА КАРТОЧЕК УЛУЧШЕНИЙ
+    // 5. WORLD SPACE UI GENERATION (ENGLISH LOCALIZATION)
     // =========================================================================
 
     private void EnsureAltarMenuUI()
@@ -960,57 +1011,56 @@ public class GameProgressionManager : MonoBehaviour
         canvasRect.sizeDelta = new Vector2(680f, 460f);
         canvasRect.localScale = new Vector3(0.0022f, 0.0022f, 0.0022f);
 
-        // Фон свитка/алтаря
         GameObject bgObj = CreateUIImage("AltarBackground", canvasRect, Vector2.zero, new Vector2(680f, 460f), new Color(0.08f, 0.09f, 0.14f, 0.94f));
 
-        // --- Панель СТАРТА ---
+        // --- START MENU PANEL ---
         startPanelRoot = new GameObject("StartMenuPanel", typeof(RectTransform));
         RectTransform startRect = startPanelRoot.GetComponent<RectTransform>();
         startRect.SetParent(bgObj.transform, false);
         startRect.sizeDelta = new Vector2(680f, 460f);
 
         altarTitleText = CreateUIText("TitleText", startRect, new Vector2(0f, 165f), new Vector2(620f, 55f),
-            "⚔️ MAGIC VR: АЛТАРЬ МАГА ⚔️", 30, FontStyle.Bold, new Color(1f, 0.85f, 0.35f, 1f));
+            "⚔️ MAGIC VR: MAGE ALTAR ⚔️", 30, FontStyle.Bold, new Color(1f, 0.85f, 0.35f, 1f));
 
         altarBestRecordText = CreateUIText("BestRecordText", startRect, new Vector2(0f, 110f), new Vector2(600f, 40f),
-            $"🏆 ЛУЧШИЙ РЕКОРД УБИЙСТВ: {BestKills}", 22, FontStyle.Bold, new Color(0.45f, 0.95f, 1f, 1f));
+            $"🏆 Best Kills: {BestKills}", 22, FontStyle.Bold, new Color(0.45f, 0.95f, 1f, 1f));
 
-        CreateUIText("DifficultyLabel", startRect, new Vector2(0f, 58f), new Vector2(500f, 32f),
-            "Выберите сложность (влияет на HP и скорость орков):", 18, FontStyle.Normal, new Color(0.85f, 0.88f, 0.95f, 1f));
+        CreateUIText("DifficultyLabel", startRect, new Vector2(0f, 58f), new Vector2(540f, 32f),
+            "Select Difficulty (affects Orc HP & Speed):", 18, FontStyle.Normal, new Color(0.85f, 0.88f, 0.95f, 1f));
 
         startMenuButtonRects = new RectTransform[4];
-        string[] diffNames = { "ЛЁГКАЯ\n(HP 75%)", "НОРМАЛЬНАЯ\n(HP 100%)", "ХАРДКОР\n(HP 150%)" };
+        string[] diffNames = { "Difficulty: Easy\n(HP 75%)", "Difficulty: Normal\n(HP 100%)", "Difficulty: Hard\n(HP 150%)" };
         for (int i = 0; i < 3; i++)
         {
             int idx = i;
             float xPos = (i - 1) * 205f;
-            Button btn = CreateUIButton($"DiffBtn_{i}", startRect, new Vector2(xPos, -5f), new Vector2(188f, 74f),
-                diffNames[i], 18, new Color(0.18f, 0.20f, 0.26f, 0.95f), () => SelectDifficulty(idx));
+            Button btn = CreateUIButton($"DiffBtn_{i}", startRect, new Vector2(xPos, -5f), new Vector2(194f, 74f),
+                diffNames[i], 17, new Color(0.18f, 0.20f, 0.26f, 0.95f), () => SelectDifficulty(idx));
             difficultyButtonImages[i] = btn.GetComponent<Image>();
             startMenuButtonRects[i] = btn.GetComponent<RectTransform>();
         }
 
         Button startBtn = CreateUIButton("StartGameButton", startRect, new Vector2(0f, -125f), new Vector2(360f, 82f),
-            "▶ НАЧАТЬ ИГРУ", 26, new Color(0.18f, 0.78f, 0.35f, 1f), StartNewGameRun);
+            "▶ Start Game", 26, new Color(0.18f, 0.78f, 0.35f, 1f), StartNewGameRun);
         startMenuButtonRects[3] = startBtn.GetComponent<RectTransform>();
 
         CreateUIText("HintText", startRect, new Vector2(0f, -195f), new Vector2(640f, 30f),
-            "Наведите луч правой руки и нажмите Trigger (на ПК — Пробел)", 15, FontStyle.Italic, new Color(0.7f, 0.75f, 0.82f, 0.9f));
+            "Aim with Right Hand ray and press Trigger (Space on PC)", 15, FontStyle.Italic, new Color(0.7f, 0.75f, 0.82f, 0.9f));
 
-        // --- Панель ПОРАЖЕНИЯ ---
+        // --- GAME OVER PANEL ---
         gameOverPanelRoot = new GameObject("GameOverPanel", typeof(RectTransform));
         RectTransform overRect = gameOverPanelRoot.GetComponent<RectTransform>();
         overRect.SetParent(bgObj.transform, false);
         overRect.sizeDelta = new Vector2(680f, 460f);
 
         CreateUIText("GameOverTitle", overRect, new Vector2(0f, 155f), new Vector2(600f, 55f),
-            "💀 ВЫ ПАЛИ В БОЮ 💀", 32, FontStyle.Bold, new Color(1f, 0.28f, 0.28f, 1f));
+            "💀 Game Over 💀", 34, FontStyle.Bold, new Color(1f, 0.28f, 0.28f, 1f));
 
         gameOverStatsText = CreateUIText("GameOverStats", overRect, new Vector2(0f, 25f), new Vector2(600f, 150f),
             "", 22, FontStyle.Bold, Color.white);
 
         Button retryBtn = CreateUIButton("PlayAgainButton", overRect, new Vector2(0f, -125f), new Vector2(360f, 82f),
-            "🔄 ИГРАТЬ СНОВА", 26, new Color(0.22f, 0.65f, 0.95f, 1f), StartNewGameRun);
+            "🔄 Play Again", 26, new Color(0.22f, 0.65f, 0.95f, 1f), StartNewGameRun);
         retryButtonRect = retryBtn.GetComponent<RectTransform>();
 
         gameOverPanelRoot.SetActive(false);
@@ -1032,7 +1082,7 @@ public class GameProgressionManager : MonoBehaviour
         RectTransform bgRect = panelBg.GetComponent<RectTransform>();
 
         upgradeHeaderText = CreateUIText("UpgradeHeader", bgRect, new Vector2(0f, 168f), new Vector2(780f, 50f),
-            "✨ НОВЫЙ УРОВЕНЬ! ВЫБЕРИТЕ УЛУЧШЕНИЕ ✨", 26, FontStyle.Bold, new Color(1f, 0.88f, 0.32f, 1f));
+            "✨ Level Up! Choose an Upgrade ✨", 26, FontStyle.Bold, new Color(1f, 0.88f, 0.32f, 1f));
 
         for (int i = 0; i < 3; i++)
         {
@@ -1047,17 +1097,17 @@ public class GameProgressionManager : MonoBehaviour
             upgradeCardBgImages[i] = cardBtn.GetComponent<Image>();
 
             upgradeCardTitleTexts[i] = CreateUIText($"CardTitle_{i}", cardRect, new Vector2(0f, 65f), new Vector2(216f, 65f),
-                "УЛУЧШЕНИЕ", 20, FontStyle.Bold, new Color(1f, 0.92f, 0.45f, 1f));
+                "UPGRADE", 20, FontStyle.Bold, new Color(1f, 0.92f, 0.45f, 1f));
 
             upgradeCardDescTexts[i] = CreateUIText($"CardDesc_{i}", cardRect, new Vector2(0f, -25f), new Vector2(216f, 100f),
-                "Описание эффекта", 17, FontStyle.Normal, new Color(0.9f, 0.95f, 1f, 1f));
+                "Upgrade Description", 17, FontStyle.Normal, new Color(0.9f, 0.95f, 1f, 1f));
 
             CreateUIText($"CardPrompt_{i}", cardRect, new Vector2(0f, -98f), new Vector2(200f, 28f),
-                $"[Нажмите Trigger / {i + 1}]", 14, FontStyle.Italic, new Color(0.55f, 0.88f, 1f, 0.9f));
+                $"[Press Trigger / {i + 1}]", 14, FontStyle.Italic, new Color(0.55f, 0.88f, 1f, 0.9f));
         }
 
         CreateUIText("UpgradeFooterHint", bgRect, new Vector2(0f, -178f), new Vector2(760f, 32f),
-            "Игра на паузе • Наведите луч правой руки на карточку и нажмите курок (Trigger)", 16, FontStyle.Italic, new Color(0.75f, 0.82f, 0.92f, 0.9f));
+            "Game Paused • Aim with Right Hand ray at a card and press Trigger", 16, FontStyle.Italic, new Color(0.75f, 0.82f, 0.92f, 0.9f));
 
         upgradeMenuCanvas.gameObject.SetActive(false);
     }

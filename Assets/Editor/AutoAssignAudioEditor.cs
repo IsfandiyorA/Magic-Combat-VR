@@ -62,6 +62,27 @@ public static class AutoAssignAudioEditor
         AudioClip gameOverClip    = FindBestClip(allClips, "029_Decline_09", "DSGNStngr_DeathCue", "decline", "death");
 
         GameObject bossPrefabAsset = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/PolyNext/Low Poly Orc Warrior/Prefabs/Orc_Boss_Combined3.prefab");
+        GameObject expGemAsset = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/BTM_Assets/BTM_Items_Gems/Prefabs/5SideDiamond.prefab");
+        GameObject bossExpGemAsset = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/BTM_Assets/BTM_Items_Gems/Prefabs/DoubleDiamond.prefab");
+        GameObject healthRuneAsset = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/BTM_Assets/BTM_Items_Gems/Prefabs/HeartGem.prefab");
+
+        // Ensure all Simple Gems materials use Universal Render Pipeline/Lit
+        Shader urpLit = Shader.Find("Universal Render Pipeline/Lit");
+        if (urpLit != null)
+        {
+            string[] matGuids = AssetDatabase.FindAssets("t:Material", new[] { "Assets/BTM_Assets" });
+            foreach (string mGuid in matGuids)
+            {
+                Material mat = AssetDatabase.LoadAssetAtPath<Material>(AssetDatabase.GUIDToAssetPath(mGuid));
+                if (mat != null && mat.shader != null && mat.shader.name == "Standard")
+                {
+                    Color c = mat.HasProperty("_Color") ? mat.GetColor("_Color") : Color.white;
+                    mat.shader = urpLit;
+                    if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", c);
+                    EditorUtility.SetDirty(mat);
+                }
+            }
+        }
 
         int updatedObjects = 0;
 
@@ -92,6 +113,7 @@ public static class AutoAssignAudioEditor
             player.shieldBlockClip = shieldBlockClip;
             player.playerHealClip = playerHealClip;
             player.forestAmbientClip = ambientWindClip;
+            player.backThreatGrowlClip = bossSpawnClip != null ? bossSpawnClip : orcAttackClip;
             EditorUtility.SetDirty(player);
             updatedObjects++;
         }
@@ -119,6 +141,9 @@ public static class AutoAssignAudioEditor
             mgr.uiClickClip = uiClickClip;
             mgr.bossSpawnClip = bossSpawnClip;
             mgr.gameOverClip = gameOverClip;
+            if (expGemAsset != null) mgr.expGemPrefab = expGemAsset;
+            if (bossExpGemAsset != null) mgr.bossExpGemPrefab = bossExpGemAsset;
+            if (healthRuneAsset != null) mgr.healthRunePrefab = healthRuneAsset;
             EditorUtility.SetDirty(mgr);
             updatedObjects++;
         }
