@@ -37,6 +37,9 @@ public class EnemyAttack : MonoBehaviour
     private float nextPathUpdateTime;
     private float nextStepSoundTime;
     private float hitStaggerEndTime;
+    private float stunTimer;
+    private float knockbackTimer;
+    private Vector3 knockbackVelocity;
     private float baseAgentSpeed = 3.0f;
     private bool isFrozen;
     private string currentState = "";
@@ -173,6 +176,34 @@ public class EnemyAttack : MonoBehaviour
         animator.CrossFade("Hit", 0.08f, 0, 0f);
     }
 
+    /// <summary>
+    /// Knocks the orc back safely along the NavMesh, interrupts its attack swing, and stuns it.
+    /// </summary>
+    public void ApplyKnockbackAndStun(Vector3 pushDirection, float distance, float stunDuration)
+    {
+        pushDirection.y = 0f;
+        if (pushDirection.sqrMagnitude < 0.001f) pushDirection = -transform.forward;
+        else pushDirection.Normalize();
+
+        float pushDuration = 0.22f;
+        knockbackTimer = pushDuration;
+        knockbackVelocity = pushDirection * (distance / pushDuration);
+        stunTimer = Mathf.Max(stunTimer, stunDuration);
+        hitStaggerEndTime = Mathf.Max(hitStaggerEndTime, Time.time + stunDuration);
+
+        if (agent != null && agent.isOnNavMesh)
+        {
+            agent.isStopped = true;
+            agent.velocity = Vector3.zero;
+        }
+
+        if (animator != null && !isFrozen)
+        {
+            currentState = "Hit";
+            animator.CrossFade("Hit", 0.08f, 0, 0f);
+        }
+    }
+
     private void Update()
     {
         if (playerTransform == null)
@@ -188,6 +219,24 @@ public class EnemyAttack : MonoBehaviour
         {
             agent.isStopped = true;
             PlayAnimation("Idle1");
+            return;
+        }
+
+        // Smooth NavMesh-safe knockback & stun (Wind Shockwave)
+        if (knockbackTimer > 0f)
+        {
+            float dt = Time.deltaTime;
+            knockbackTimer -= dt;
+            if (dt > 0f)
+            {
+                agent.Move(knockbackVelocity * dt);
+            }
+        }
+
+        if (stunTimer > 0f)
+        {
+            stunTimer -= Time.deltaTime;
+            agent.isStopped = true;
             return;
         }
 

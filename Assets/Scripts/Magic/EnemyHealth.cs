@@ -53,6 +53,19 @@ public class EnemyHealth : MonoBehaviour
     /// Находится ли орк под действием «Заморозки» (получает +50% урона и раскалывается при смерти).
     /// </summary>
     public bool IsFrozen => freezeTimer > 0f;
+    public bool IsDead => isDead;
+    public float HealthNormalized => runtimeMaxHealth > 0f ? Mathf.Clamp01(currentHealth / runtimeMaxHealth) : 0f;
+
+    [HideInInspector] public bool isShieldedByCrystals = false;
+    [HideInInspector] public bool isFlyingEnemy = false;
+
+    public Vector3 GetAimCenter()
+    {
+        float yOffset = isFlyingEnemy
+            ? 1.4f * Mathf.Max(0.8f, transform.localScale.y)
+            : 1.15f * Mathf.Max(0.8f, transform.localScale.y);
+        return transform.position + Vector3.up * yOffset;
+    }
 
     private static readonly int BaseColorPropId = Shader.PropertyToID("_BaseColor");
     private static readonly int ColorPropId = Shader.PropertyToID("_Color");
@@ -100,6 +113,7 @@ public class EnemyHealth : MonoBehaviour
 
         runtimeMaxHealth = Mathf.Max(10f, maxHealth * diffMul);
         currentHealth = runtimeMaxHealth;
+        isShieldedByCrystals = false;
         hitFlashTimer = 0f;
         freezeTimer = 0f;
 
@@ -138,6 +152,29 @@ public class EnemyHealth : MonoBehaviour
             enemyAttack.damage = bossDamage;
             enemyAttack.attackRange = 2.8f;
         }
+
+        EnsureOverheadHealthBarUI();
+        ApplyBossHealthBarScaleIfNeeded();
+        UpdateHealthUI();
+    }
+
+    /// <summary>
+    /// Configures Dragon health, boss status, EXP reward, and flying Aim Assist height.
+    /// </summary>
+    public void ConfigureCustomDragonStats(float baseHp, bool isBossFlag, int expVal, bool isFlying)
+    {
+        isBoss = isBossFlag;
+        isFlyingEnemy = isFlying;
+        maxHealth = baseHp;
+        expReward = expVal;
+        isShieldedByCrystals = false;
+
+        float diffMul = GameProgressionManager.Instance != null
+            ? GameProgressionManager.Instance.DifficultyHealthMultiplier
+            : 1.0f;
+
+        runtimeMaxHealth = Mathf.Max(20f, baseHp * diffMul);
+        currentHealth = runtimeMaxHealth;
 
         EnsureOverheadHealthBarUI();
         ApplyBossHealthBarScaleIfNeeded();
@@ -240,6 +277,13 @@ public class EnemyHealth : MonoBehaviour
     public void TakeDamage(float amount)
     {
         if (isDead) return;
+
+        // Inferno Overlord Boss is invulnerable while its 3 Shield Crystals are alive
+        if (isShieldedByCrystals)
+        {
+            ObjectPoolManager.SpawnLightFlash(GetAimCenter(), new Color(0.25f, 0.92f, 1f, 1f), 4.5f, 6.0f, 0.22f);
+            return;
+        }
 
         // Синергия (Shatter): замороженный орк получает на 50% больше урона от Фаербола и Молнии
         bool wasFrozen = IsFrozen;

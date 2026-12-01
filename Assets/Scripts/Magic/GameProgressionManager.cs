@@ -3,38 +3,55 @@ using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.XR;
 using UnityEngine.InputSystem;
+using TMPro;
 
 /// <summary>
-/// Central progression manager: EXP, Levels (Roguelike Level-Up with Time.timeScale = 0 pause),
-/// Kill Counter, Kill Streak Multiplier (3.5s window, up to 2.5x EXP & pickup audio pitch scaling),
-/// 3D Gem Loot drops (EXP & Health Runes), Difficulty settings, and full English World Space UI.
+/// Central progression & release-grade Fantasy VR UI manager:
+/// - Main Menu Hub (Arena Selection Cards, Difficulty Selector, Stats, Start Game, How to Play)
+/// - Controls & Spellbook Tutorial (Left/Right Controller bindings + first-launch TutorialSeen check)
+/// - Pause Menu (Resume, Controls, Restart, Main Menu via Left Menu / Y button or Esc/P)
+/// - Level-Up Roguelike Upgrade Cards (Time.timeScale = 0 pause)
+/// - Game Over Screen (Final Score, Total Kills, Max Streak, Best Record, Play Again, Main Menu)
+/// All UI texts are strictly in English using TextMeshProUGUI.
 /// </summary>
 public class GameProgressionManager : MonoBehaviour
 {
     public static GameProgressionManager Instance { get; private set; }
 
-    public static bool IsGameActive => Instance == null || Instance.isRunActive;
-    public static bool IsUpgradeMenuOpen => Instance != null && Instance.isSelectingUpgrade;
+    public static bool IsGameActive => Instance == null || (Instance.isRunActive && !Instance.isPaused);
+    public static bool IsUpgradeMenuOpen => Instance != null && (Instance.isSelectingUpgrade || Instance.isPaused);
 
     public enum GameDifficulty
     {
-        Easy = 0,     // 75% Orc HP, 85% Speed
-        Normal = 1,   // 100% Orc HP, 100% Speed
-        Hardcore = 2  // 150% Orc HP, 125% Speed
+        Easy = 0,
+        Normal = 1,
+        Hardcore = 2
     }
 
     public enum UpgradeId
     {
-        FireballDamage,     // Fireball Damage +25%
-        FireballRadius,     // Explosion Radius +30%
-        DoubleFireball,     // Double Fireball
-        LightningDamage,    // Lightning Damage +25%
-        LightningDuration,  // Lightning Charge +2s
-        ChainLightning,     // Chain Lightning
-        FrostDuration,      // Frost Duration +2s
-        FrostCooldown,      // Frost Cooldown -25%
-        MaxHealthAndHeal,   // Max HP +25 & Heal
-        ShieldDuration      // Shield Duration +2s
+        FireballDamage,
+        FireballRadius,
+        DoubleFireball,
+        LightningDamage,
+        LightningDuration,
+        ChainLightning,
+        FrostDuration,
+        FrostCooldown,
+        MaxHealthAndHeal,
+        ShieldDuration,
+        ArcaneMissilesBolts,
+        WindShockwaveForce
+    }
+
+    public enum ActiveMenuView
+    {
+        None,
+        MainMenu,
+        Controls,
+        PauseMenu,
+        LevelUp,
+        GameOver
     }
 
     private struct UpgradeDefinition
@@ -46,6 +63,8 @@ public class GameProgressionManager : MonoBehaviour
     }
 
     private const string BestKillsPrefKey = "MagicVR_BestKills";
+    private const string TotalBossesPrefKey = "MagicVR_BossesDefeated";
+    public const string TutorialSeenPrefKey = "TutorialSeen";
 
     [Header("Core References")]
     public PlayerHealth playerHealth;
@@ -54,11 +73,8 @@ public class GameProgressionManager : MonoBehaviour
     public Transform rightHandRayOrigin;
 
     [Header("3D Loot Gem Prefabs (Simple Gems Pack)")]
-    [Tooltip("Small blue/gold crystal for normal Orc EXP orbs")]
     public GameObject expGemPrefab;
-    [Tooltip("Large crystal for Boss EXP orbs")]
     public GameObject bossExpGemPrefab;
-    [Tooltip("Heart or green crystal for Health Rune")]
     public GameObject healthRunePrefab;
 
     [Header("EXP, Kill Streak & Health Rune Settings")]
@@ -68,7 +84,6 @@ public class GameProgressionManager : MonoBehaviour
     public int expIncreasePerLevel = 40;
     [Range(0f, 1f)] public float healthRuneDropChance = 0.20f;
     public float healthRuneHealAmount = 30f;
-    [Tooltip("Max time in seconds between consecutive kills to maintain Kill Streak")]
     public float killStreakWindow = 3.5f;
 
     [Header("Difficulty (Easy / Normal / Hard)")]
@@ -82,6 +97,7 @@ public class GameProgressionManager : MonoBehaviour
     public AudioClip expPickupClip;
     public AudioClip healthRunePickupClip;
     public AudioClip levelUpClip;
+    public AudioClip uiHoverClip;
     public AudioClip uiClickClip;
     public AudioClip bossSpawnClip;
     public AudioClip gameOverClip;
@@ -92,21 +108,18 @@ public class GameProgressionManager : MonoBehaviour
     public int ExpToNextLevel { get; private set; } = 100;
     public int CurrentKills { get; private set; } = 0;
     public int BestKills { get; private set; } = 0;
+    public int TotalBossesDefeated { get; private set; } = 0;
+    public int RunBossesDefeated { get; private set; } = 0;
+    public int MaxRunKillStreak { get; private set; } = 0;
 
     // Kill Streak state (paused automatically when Time.timeScale == 0)
     public int CurrentKillStreak { get; private set; } = 0;
     private float killStreakTimer = 0f;
 
-    /// <summary>
-    /// Each streak step above 1 adds +25% EXP up to 2.5x maximum.
-    /// </summary>
     public float KillStreakExpMultiplier => CurrentKillStreak <= 1
         ? 1.0f
         : Mathf.Min(2.5f, 1.0f + (CurrentKillStreak - 1) * 0.25f);
 
-    /// <summary>
-    /// Smoothly raises crystal pickup audio pitch with each streak step.
-    /// </summary>
     public float KillStreakPitchBonus => CurrentKillStreak <= 1
         ? 0f
         : Mathf.Min(0.55f, (CurrentKillStreak - 1) * 0.09f);
@@ -128,7 +141,12 @@ public class GameProgressionManager : MonoBehaviour
     private bool isRunActive = false;
     private bool isGameOver = false;
     private bool isSelectingUpgrade = false;
+    private bool isPaused = false;
     private int pendingLevelUps = 0;
+
+    private ActiveMenuView currentMenuView = ActiveMenuView.None;
+    private ActiveMenuView controlsReturnTarget = ActiveMenuView.MainMenu;
+    private bool isFirstLaunchTutorial = false;
 
     private readonly Stack<LootOrb> lootPool = new Stack<LootOrb>(24);
     private readonly List<LootOrb> activeLootOrbs = new List<LootOrb>(32);
@@ -136,97 +154,67 @@ public class GameProgressionManager : MonoBehaviour
     // 10 English Upgrade Cards
     private static readonly UpgradeDefinition[] AllUpgrades = new UpgradeDefinition[]
     {
-        new UpgradeDefinition
-        {
-            Id = UpgradeId.FireballDamage,
-            Title = "🔥 Fireball Damage +25%",
-            Description = "Increases base Fireball\ndamage by +25%",
-            AccentColor = new Color(1f, 0.42f, 0.15f, 1f)
-        },
-        new UpgradeDefinition
-        {
-            Id = UpgradeId.FireballRadius,
-            Title = "💥 Explosion Radius +30%",
-            Description = "Increases Fireball AoE\nexplosion radius by +30%",
-            AccentColor = new Color(1f, 0.55f, 0.18f, 1f)
-        },
-        new UpgradeDefinition
-        {
-            Id = UpgradeId.DoubleFireball,
-            Title = "☄️ Double Fireball",
-            Description = "+1 extra Fireball projectile\non every fire cast",
-            AccentColor = new Color(1f, 0.32f, 0.22f, 1f)
-        },
-        new UpgradeDefinition
-        {
-            Id = UpgradeId.LightningDamage,
-            Title = "⚡ Lightning Damage +25%",
-            Description = "Increases periodic\nLightning damage by +25%",
-            AccentColor = new Color(0.25f, 0.78f, 1f, 1f)
-        },
-        new UpgradeDefinition
-        {
-            Id = UpgradeId.LightningDuration,
-            Title = "🔋 Lightning Charge +2s",
-            Description = "+2s continuous Lightning\nstream duration",
-            AccentColor = new Color(0.35f, 0.88f, 1f, 1f)
-        },
-        new UpgradeDefinition
-        {
-            Id = UpgradeId.ChainLightning,
-            Title = "🌩️ Chain Lightning",
-            Description = "Lightning arcs bounce to\n+2 nearby enemies",
-            AccentColor = new Color(0.45f, 0.65f, 1f, 1f)
-        },
-        new UpgradeDefinition
-        {
-            Id = UpgradeId.FrostDuration,
-            Title = "❄️ Frost Duration +2s",
-            Description = "+2s full Frost Nova\nfreeze duration on Orcs",
-            AccentColor = new Color(0.3f, 0.95f, 1f, 1f)
-        },
-        new UpgradeDefinition
-        {
-            Id = UpgradeId.FrostCooldown,
-            Title = "🧊 Frost Cooldown -25%",
-            Description = "-25% Frost Nova\ncooldown time",
-            AccentColor = new Color(0.2f, 0.85f, 0.95f, 1f)
-        },
-        new UpgradeDefinition
-        {
-            Id = UpgradeId.MaxHealthAndHeal,
-            Title = "💚 Max HP +25 & Heal",
-            Description = "+25 Max Health HP\nand instant healing",
-            AccentColor = new Color(0.25f, 0.95f, 0.45f, 1f)
-        },
-        new UpgradeDefinition
-        {
-            Id = UpgradeId.ShieldDuration,
-            Title = "🛡️ Shield Duration +2s",
-            Description = "+2s Magic Shield\ndome active duration",
-            AccentColor = new Color(0.65f, 0.5f, 1f, 1f)
-        }
+        new UpgradeDefinition { Id = UpgradeId.FireballDamage,   Title = "Fireball Damage +25%",  Description = "Increases base Fireball\ndamage by +25%",         AccentColor = FantasyUITheme.InfernoOrange },
+        new UpgradeDefinition { Id = UpgradeId.FireballRadius,   Title = "Explosion Radius +30%", Description = "Increases Fireball AoE\nexplosion radius by +30%", AccentColor = new Color(1f, 0.56f, 0.18f, 1f) },
+        new UpgradeDefinition { Id = UpgradeId.DoubleFireball,   Title = "Double Fireball",       Description = "+1 extra Fireball projectile\non every fire cast", AccentColor = FantasyUITheme.DangerRed },
+        new UpgradeDefinition { Id = UpgradeId.LightningDamage,  Title = "Lightning Damage +25%", Description = "Increases periodic\nLightning damage by +25%",     AccentColor = FantasyUITheme.ArcaneCyan },
+        new UpgradeDefinition { Id = UpgradeId.LightningDuration,Title = "Lightning Charge +2s",  Description = "+2s continuous Lightning\nstream duration",        AccentColor = new Color(0.35f, 0.90f, 1f, 1f) },
+        new UpgradeDefinition { Id = UpgradeId.ChainLightning,   Title = "Chain Lightning",       Description = "Lightning arcs bounce to\n+2 nearby enemies",      AccentColor = new Color(0.48f, 0.65f, 1f, 1f) },
+        new UpgradeDefinition { Id = UpgradeId.FrostDuration,    Title = "Frost Duration +2s",    Description = "+2s full Frost Nova\nfreeze duration on enemies",  AccentColor = new Color(0.30f, 0.95f, 1f, 1f) },
+        new UpgradeDefinition { Id = UpgradeId.FrostCooldown,    Title = "Frost Cooldown -25%",   Description = "-25% Frost Nova\ncooldown recovery time",          AccentColor = new Color(0.22f, 0.85f, 0.96f, 1f) },
+        new UpgradeDefinition { Id = UpgradeId.MaxHealthAndHeal,   Title = "Max HP +25 & Heal",           Description = "+25 Max Health HP\nand instant healing",                 AccentColor = FantasyUITheme.ForestEmerald },
+        new UpgradeDefinition { Id = UpgradeId.ShieldDuration,     Title = "Shield Duration +2s",         Description = "+2s Magic Shield\ndome active duration",                 AccentColor = new Color(0.68f, 0.52f, 1f, 1f) },
+        new UpgradeDefinition { Id = UpgradeId.ArcaneMissilesBolts,Title = "Arcane Missiles +2 Bolts",    Description = "Increases homing volley\nfrom 3 to 5 Arcane Bolts",      AccentColor = new Color(0.62f, 0.42f, 1f, 1f) },
+        new UpgradeDefinition { Id = UpgradeId.WindShockwaveForce, Title = "Wind Shockwave Force +50%",   Description = "+50% knockback distance\nand Wind Shockwave range",      AccentColor = new Color(0.75f, 0.95f, 1f, 1f) }
     };
 
-    private GameObject startPanelRoot;
-    private GameObject gameOverPanelRoot;
-    private Text altarTitleText;
-    private Text altarBestRecordText;
-    private Text gameOverStatsText;
-    private Image[] difficultyButtonImages = new Image[3];
-    private RectTransform[] startMenuButtonRects;
-    private RectTransform retryButtonRect;
+    // Menu Canvas Roots
+    private GameObject mainMenuPanel;
+    private GameObject controlsPanel;
+    private GameObject pausePanel;
+    private GameObject gameOverPanel;
 
+    // Main Menu interactive elements
+    private FantasyUITheme.UIButtonEntry forestArenaCardBtn;
+    private FantasyUITheme.UIButtonEntry infernoArenaCardBtn;
+    private readonly FantasyUITheme.UIButtonEntry[] difficultyButtons = new FantasyUITheme.UIButtonEntry[3];
+    private TextMeshProUGUI mainStatsBannerText;
+
+    // Controls Panel elements
+    private FantasyUITheme.UIButtonEntry controlsActionBtn;
+
+    // Game Over elements
+    private TextMeshProUGUI goFinalScoreValue;
+    private TextMeshProUGUI goTotalKillsValue;
+    private TextMeshProUGUI goMaxStreakValue;
+    private TextMeshProUGUI goBestRecordValue;
+    private TextMeshProUGUI goNewRecordBadge;
+
+    // Level-Up elements
     private readonly UpgradeId[] currentOfferedUpgrades = new UpgradeId[3];
-    private readonly RectTransform[] upgradeCardRects = new RectTransform[3];
-    private readonly Image[] upgradeCardBgImages = new Image[3];
-    private readonly Text[] upgradeCardTitleTexts = new Text[3];
-    private readonly Text[] upgradeCardDescTexts = new Text[3];
-    private Text upgradeHeaderText;
+    private readonly FantasyUITheme.UIButtonEntry[] upgradeCardButtons = new FantasyUITheme.UIButtonEntry[3];
+    private readonly TextMeshProUGUI[] upgradeCardTitleTexts = new TextMeshProUGUI[3];
+    private readonly TextMeshProUGUI[] upgradeCardDescTexts = new TextMeshProUGUI[3];
+    private TextMeshProUGUI upgradeHeaderText;
 
+    // Active button list per view for unified hover/scale/audio/haptics
+    private readonly List<FantasyUITheme.UIButtonEntry> mainMenuButtons = new List<FantasyUITheme.UIButtonEntry>(8);
+    private readonly List<FantasyUITheme.UIButtonEntry> controlsButtons = new List<FantasyUITheme.UIButtonEntry>(2);
+    private readonly List<FantasyUITheme.UIButtonEntry> pauseMenuButtons = new List<FantasyUITheme.UIButtonEntry>(4);
+    private readonly List<FantasyUITheme.UIButtonEntry> gameOverButtons = new List<FantasyUITheme.UIButtonEntry>(2);
+    private readonly List<FantasyUITheme.UIButtonEntry> levelUpButtons = new List<FantasyUITheme.UIButtonEntry>(3);
+
+    private FantasyUITheme.UIButtonEntry lastHoveredButton;
+
+    // Floating English Boss / Event Banner
+    private GameObject eventBannerRoot;
+    private TextMeshProUGUI eventBannerText;
+    private float eventBannerTimer = 0f;
+
+    // VR Pointer Laser
     private LineRenderer pointerLaser;
     private bool wasRightTriggerHeldLastFrame;
-    private Font cachedFont;
+    private bool wasPauseButtonHeldLastFrame;
 
     private void Awake()
     {
@@ -238,20 +226,32 @@ public class GameProgressionManager : MonoBehaviour
         Instance = this;
 
         BestKills = PlayerPrefs.GetInt(BestKillsPrefKey, 0);
+        TotalBossesDefeated = PlayerPrefs.GetInt(TotalBossesPrefKey, 0);
         ExpToNextLevel = startingExpToLevel;
 
         SyncDefaultGemPrefabs();
         ResolveReferences();
         EnsurePointerLaser();
-        EnsureAltarMenuUI();
+        BuildAllMenus();
         EnsureUpgradeSelectionUI();
+        EnsureEventBannerUI();
     }
 
     private void Start()
     {
         SyncDefaultGemPrefabs();
         ResolveReferences();
-        ShowStartAltarMenu();
+
+        // First launch check: open Controls & Spellbook Tutorial automatically if TutorialSeen == 0
+        if (PlayerPrefs.GetInt(TutorialSeenPrefKey, 0) == 0)
+        {
+            ShowControlsMenu(fromView: ActiveMenuView.MainMenu, firstLaunchMode: true);
+        }
+        else
+        {
+            ShowStartAltarMenu();
+        }
+
         RefreshWristAndScoreUI();
     }
 
@@ -280,37 +280,154 @@ public class GameProgressionManager : MonoBehaviour
         if (rightHandRayOrigin == null)
         {
             GameObject rightAimObj = GameObject.Find("Right Aim");
-            if (rightAimObj != null)
-            {
-                rightHandRayOrigin = rightAimObj.transform;
-            }
-            else if (gestureCaster != null && gestureCaster.shootPoint != null)
-            {
-                rightHandRayOrigin = gestureCaster.shootPoint;
-            }
+            if (rightAimObj != null) rightHandRayOrigin = rightAimObj.transform;
+            else if (gestureCaster != null && gestureCaster.shootPoint != null) rightHandRayOrigin = gestureCaster.shootPoint;
         }
-    }
-
-    private Font GetDefaultFont()
-    {
-        if (cachedFont == null)
-        {
-            cachedFont = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-            if (cachedFont == null) cachedFont = Resources.GetBuiltinResource<Font>("Arial.ttf");
-        }
-        return cachedFont;
     }
 
     private void Update()
     {
+        UpdatePauseInput();
         UpdateKillStreakTimer();
+        UpdateEventBanner();
         UpdateMenuLaserAndInput();
     }
 
+    // =========================================================================
+    // PAUSE INPUT (Left Menu / Left Y Button, or Escape / P on PC)
+    // =========================================================================
+
+    private void UpdatePauseInput()
+    {
+        bool pauseHeld = IsPauseButtonPressed();
+        bool pauseJustPressed = pauseHeld && !wasPauseButtonHeldLastFrame;
+        wasPauseButtonHeldLastFrame = pauseHeld;
+
+        if (!pauseJustPressed) return;
+
+        if (isRunActive && !isGameOver && !isSelectingUpgrade)
+        {
+            if (!isPaused)
+            {
+                OpenPauseMenu();
+            }
+            else if (currentMenuView == ActiveMenuView.PauseMenu)
+            {
+                ResumeFromPause();
+            }
+            else if (currentMenuView == ActiveMenuView.Controls && controlsReturnTarget == ActiveMenuView.PauseMenu)
+            {
+                OpenPauseMenu();
+            }
+        }
+    }
+
+    private bool IsPauseButtonPressed()
+    {
+        if (Keyboard.current != null && (Keyboard.current.escapeKey.isPressed || Keyboard.current.pKey.isPressed))
+            return true;
+
+        try
+        {
+            if (VRBase.VRInput.IsPressed(VRBase.Hand.Left, VRBase.VRButton.Menu) ||
+                VRBase.VRInput.IsPressed(VRBase.Hand.Left, VRBase.VRButton.Secondary))
+            {
+                return true;
+            }
+        }
+        catch { }
+
+        UnityEngine.XR.InputDevice leftDev = UnityEngine.XR.InputDevices.GetDeviceAtXRNode(XRNode.LeftHand);
+        if (leftDev.isValid)
+        {
+            if (leftDev.TryGetFeatureValue(UnityEngine.XR.CommonUsages.menuButton, out bool menuBtn) && menuBtn) return true;
+            if (leftDev.TryGetFeatureValue(UnityEngine.XR.CommonUsages.secondaryButton, out bool secBtn) && secBtn) return true;
+        }
+
+        return false;
+    }
+
+    public void OpenPauseMenu()
+    {
+        if (!isRunActive || isGameOver) return;
+        isPaused = true;
+        Time.timeScale = 0f;
+        PlayUIClickFeedback();
+        SetActiveMenuView(ActiveMenuView.PauseMenu, distance: 2.15f);
+    }
+
+    public void ResumeFromPause()
+    {
+        isPaused = false;
+        Time.timeScale = 1f;
+        PlayUIClickFeedback();
+        SetActiveMenuView(ActiveMenuView.None, distance: 2.15f);
+    }
+
+    // =========================================================================
+    // FLOATING EVENT BANNER
+    // =========================================================================
+
+    public void ShowEventBanner(string message, Color textColor, float duration = 4.5f)
+    {
+        EnsureEventBannerUI();
+        if (eventBannerRoot == null || eventBannerText == null) return;
+
+        eventBannerText.text = message;
+        eventBannerText.color = textColor;
+        eventBannerTimer = duration;
+        PlaceCanvasInFrontOfPlayer(eventBannerRoot.transform, 2.6f, 0.45f);
+        eventBannerRoot.SetActive(true);
+    }
+
+    private void UpdateEventBanner()
+    {
+        if (eventBannerRoot == null || !eventBannerRoot.activeSelf) return;
+
+        eventBannerTimer -= Time.unscaledDeltaTime;
+        if (eventBannerTimer <= 0f)
+        {
+            eventBannerRoot.SetActive(false);
+            return;
+        }
+
+        if (Camera.main != null)
+        {
+            Transform head = Camera.main.transform;
+            Vector3 flatFwd = Vector3.ProjectOnPlane(head.forward, Vector3.up).normalized;
+            if (flatFwd.sqrMagnitude < 0.01f) flatFwd = Vector3.forward;
+            Vector3 targetPos = head.position + flatFwd * 2.6f + Vector3.up * 0.45f;
+            eventBannerRoot.transform.position = Vector3.Lerp(eventBannerRoot.transform.position, targetPos, Time.unscaledDeltaTime * 6f);
+            eventBannerRoot.transform.rotation = Quaternion.LookRotation(flatFwd, Vector3.up);
+        }
+    }
+
+    private void EnsureEventBannerUI()
+    {
+        if (eventBannerRoot != null) return;
+
+        eventBannerRoot = new GameObject("EventBannerCanvas", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler));
+        Canvas c = eventBannerRoot.GetComponent<Canvas>();
+        c.renderMode = RenderMode.WorldSpace;
+
+        RectTransform rt = eventBannerRoot.GetComponent<RectTransform>();
+        rt.sizeDelta = new Vector2(820f, 110f);
+        rt.localScale = Vector3.one * 0.0022f;
+
+        FantasyUITheme.CreateRoundedPanel("BannerPanel", rt, Vector2.zero, new Vector2(820f, 110f),
+            FantasyUITheme.PanelBg, FantasyUITheme.GoldAccent, out _, out _);
+        eventBannerText = FantasyUITheme.CreateTMP("BannerText", rt, Vector2.zero, new Vector2(780f, 90f),
+            "", 30f, FontStyles.Bold, FantasyUITheme.GoldGlow, TextAlignmentOptions.Center);
+        eventBannerRoot.SetActive(false);
+    }
+
+    // =========================================================================
+    // KILL STREAK TIMER
+    // =========================================================================
+
     private void UpdateKillStreakTimer()
     {
-        // Pause-safe: Time.deltaTime is 0 when Time.timeScale == 0, and we also pause while selecting upgrades
-        if (!isRunActive || isGameOver || isSelectingUpgrade || Time.timeScale <= 0f) return;
+        if (!isRunActive || isGameOver || isSelectingUpgrade || isPaused || Time.timeScale <= 0f) return;
 
         if (CurrentKillStreak > 0)
         {
@@ -325,31 +442,147 @@ public class GameProgressionManager : MonoBehaviour
     }
 
     // =========================================================================
-    // 1. START ALTAR MENU & GAME OVER SCREEN (ENGLISH UI)
+    // MENU NAVIGATION (MAIN MENU, CONTROLS, PAUSE, LEVEL-UP, GAME OVER)
     // =========================================================================
+
+    private void SetActiveMenuView(ActiveMenuView view, float distance = 2.35f)
+    {
+        currentMenuView = view;
+        lastHoveredButton = null;
+
+        bool showAltarCanvas = view == ActiveMenuView.MainMenu ||
+                               view == ActiveMenuView.Controls ||
+                               view == ActiveMenuView.PauseMenu ||
+                               view == ActiveMenuView.GameOver;
+
+        if (altarMenuCanvas != null)
+        {
+            if (showAltarCanvas)
+            {
+                PlaceCanvasInFrontOfPlayer(altarMenuCanvas.transform, distance, -0.02f);
+            }
+            altarMenuCanvas.gameObject.SetActive(showAltarCanvas);
+        }
+
+        if (mainMenuPanel != null) mainMenuPanel.SetActive(view == ActiveMenuView.MainMenu);
+        if (controlsPanel != null) controlsPanel.SetActive(view == ActiveMenuView.Controls);
+        if (pausePanel != null) pausePanel.SetActive(view == ActiveMenuView.PauseMenu);
+        if (gameOverPanel != null) gameOverPanel.SetActive(view == ActiveMenuView.GameOver);
+
+        if (upgradeMenuCanvas != null)
+        {
+            if (view == ActiveMenuView.LevelUp)
+            {
+                PlaceCanvasInFrontOfPlayer(upgradeMenuCanvas.transform, 2.0f, 0.0f);
+            }
+            upgradeMenuCanvas.gameObject.SetActive(view == ActiveMenuView.LevelUp);
+        }
+    }
 
     public void ShowStartAltarMenu()
     {
         isRunActive = false;
         isGameOver = false;
         isSelectingUpgrade = false;
+        isPaused = false;
         Time.timeScale = 1f;
 
-        if (upgradeMenuCanvas != null) upgradeMenuCanvas.gameObject.SetActive(false);
-
-        if (altarMenuCanvas != null)
+        ClearActiveEnemiesAndLoot();
+        if (ArenaManager.Instance != null)
         {
-            PlaceCanvasInFrontOfPlayer(altarMenuCanvas.transform, 1.75f, -0.05f);
-            altarMenuCanvas.gameObject.SetActive(true);
+            ArenaManager.Instance.SetBossEventDarkSky(false);
         }
 
-        if (startPanelRoot != null) startPanelRoot.SetActive(true);
-        if (gameOverPanelRoot != null) gameOverPanelRoot.SetActive(false);
-
+        UpdateArenaCardSelectionVisual();
         UpdateDifficultyButtonsVisual();
-        if (altarBestRecordText != null)
+        if (mainStatsBannerText != null)
         {
-            altarBestRecordText.text = $"🏆 Best Kills: {BestKills}";
+            mainStatsBannerText.text = $"BEST KILLS: {BestKills}   |   BOSSES DEFEATED: {TotalBossesDefeated}";
+        }
+
+        SetActiveMenuView(ActiveMenuView.MainMenu, distance: 2.35f);
+    }
+
+    public void ShowControlsMenu(ActiveMenuView fromView, bool firstLaunchMode = false)
+    {
+        controlsReturnTarget = fromView;
+        isFirstLaunchTutorial = firstLaunchMode;
+
+        if (controlsActionBtn != null && controlsActionBtn.Label != null)
+        {
+            controlsActionBtn.Label.text = firstLaunchMode ? "GOT IT — READY TO PLAY" : "BACK";
+        }
+
+        SetActiveMenuView(ActiveMenuView.Controls, distance: 2.25f);
+    }
+
+    private void OnControlsBackClicked()
+    {
+        PlayUIClickFeedback();
+
+        if (isFirstLaunchTutorial)
+        {
+            PlayerPrefs.SetInt(TutorialSeenPrefKey, 1);
+            PlayerPrefs.Save();
+            isFirstLaunchTutorial = false;
+            ShowStartAltarMenu();
+            return;
+        }
+
+        if (controlsReturnTarget == ActiveMenuView.PauseMenu && isRunActive && !isGameOver)
+        {
+            SetActiveMenuView(ActiveMenuView.PauseMenu, distance: 2.15f);
+        }
+        else
+        {
+            ShowStartAltarMenu();
+        }
+    }
+
+    public void SelectArena(ArenaManager.ArenaType arena)
+    {
+        if (ArenaManager.Instance != null)
+        {
+            ArenaManager.Instance.ApplyArena(arena, force: true);
+        }
+        if (altarMenuCanvas != null && altarMenuCanvas.gameObject.activeInHierarchy)
+        {
+            PlaceCanvasInFrontOfPlayer(altarMenuCanvas.transform, 2.35f, -0.02f);
+        }
+        UpdateArenaCardSelectionVisual();
+        PlayUIClickFeedback();
+    }
+
+    public void ToggleSelectedArena()
+    {
+        ArenaManager.ArenaType next = (ArenaManager.Instance != null && ArenaManager.Instance.IsInfernoArena)
+            ? ArenaManager.ArenaType.Forest
+            : ArenaManager.ArenaType.Inferno;
+        SelectArena(next);
+    }
+
+    private void UpdateArenaCardSelectionVisual()
+    {
+        bool isInferno = ArenaManager.Instance != null && ArenaManager.Instance.IsInfernoArena;
+
+        if (forestArenaCardBtn != null)
+        {
+            forestArenaCardBtn.BaseBorderColor = !isInferno ? FantasyUITheme.ForestEmerald : FantasyUITheme.SubtleBorder;
+            forestArenaCardBtn.BaseBgColor = !isInferno
+                ? new Color(0.10f, 0.20f, 0.14f, 0.96f)
+                : FantasyUITheme.CardBgDark;
+            if (forestArenaCardBtn.Border != null) forestArenaCardBtn.Border.color = forestArenaCardBtn.BaseBorderColor;
+            if (forestArenaCardBtn.Background != null) forestArenaCardBtn.Background.color = forestArenaCardBtn.BaseBgColor;
+        }
+
+        if (infernoArenaCardBtn != null)
+        {
+            infernoArenaCardBtn.BaseBorderColor = isInferno ? FantasyUITheme.InfernoOrange : FantasyUITheme.SubtleBorder;
+            infernoArenaCardBtn.BaseBgColor = isInferno
+                ? new Color(0.22f, 0.11f, 0.09f, 0.96f)
+                : FantasyUITheme.CardBgDark;
+            if (infernoArenaCardBtn.Border != null) infernoArenaCardBtn.Border.color = infernoArenaCardBtn.BaseBorderColor;
+            if (infernoArenaCardBtn.Background != null) infernoArenaCardBtn.Background.color = infernoArenaCardBtn.BaseBgColor;
         }
     }
 
@@ -362,27 +595,27 @@ public class GameProgressionManager : MonoBehaviour
 
     private void UpdateDifficultyButtonsVisual()
     {
-        for (int i = 0; i < difficultyButtonImages.Length; i++)
+        Color[] activeColors = { FantasyUITheme.ForestEmerald, FantasyUITheme.ArcaneCyan, FantasyUITheme.DangerRed };
+
+        for (int i = 0; i < difficultyButtons.Length; i++)
         {
-            if (difficultyButtonImages[i] == null) continue;
+            FantasyUITheme.UIButtonEntry entry = difficultyButtons[i];
+            if (entry == null) continue;
             bool selected = (int)currentDifficulty == i;
-            if (selected)
-            {
-                difficultyButtonImages[i].color = i == 0
-                    ? new Color(0.18f, 0.72f, 0.35f, 0.98f)
-                    : (i == 1 ? new Color(0.22f, 0.58f, 0.92f, 0.98f) : new Color(0.88f, 0.25f, 0.22f, 0.98f));
-            }
-            else
-            {
-                difficultyButtonImages[i].color = new Color(0.18f, 0.20f, 0.26f, 0.92f);
-            }
+
+            entry.BaseBgColor = selected
+                ? Color.Lerp(FantasyUITheme.CardBg, activeColors[i], 0.42f)
+                : FantasyUITheme.CardBgDark;
+            entry.BaseBorderColor = selected ? activeColors[i] : FantasyUITheme.SubtleBorder;
+
+            if (entry.Background != null) entry.Background.color = entry.BaseBgColor;
+            if (entry.Border != null) entry.Border.color = entry.BaseBorderColor;
         }
     }
 
     public void StartNewGameRun()
     {
         PlayUIClickFeedback();
-
         ClearActiveEnemiesAndLoot();
 
         CurrentLevel = 1;
@@ -390,39 +623,22 @@ public class GameProgressionManager : MonoBehaviour
         ExpToNextLevel = startingExpToLevel;
         CurrentKills = 0;
         CurrentKillStreak = 0;
+        MaxRunKillStreak = 0;
+        RunBossesDefeated = 0;
         killStreakTimer = 0f;
         pendingLevelUps = 0;
 
         isGameOver = false;
         isSelectingUpgrade = false;
+        isPaused = false;
         isRunActive = true;
         Time.timeScale = 1f;
 
-        if (playerHealth != null)
-        {
-            playerHealth.ResetPlayerForNewRun();
-        }
+        if (playerHealth != null) playerHealth.ResetPlayerForNewRun();
+        if (gestureCaster != null) gestureCaster.ResetUpgradesForNewRun();
+        if (enemySpawner != null) enemySpawner.ResetSpawnerForNewRun();
 
-        if (gestureCaster != null)
-        {
-            gestureCaster.ResetUpgradesForNewRun();
-        }
-
-        if (enemySpawner != null)
-        {
-            enemySpawner.ResetSpawnerForNewRun();
-        }
-
-        if (altarMenuCanvas != null)
-        {
-            altarMenuCanvas.gameObject.SetActive(false);
-        }
-
-        if (upgradeMenuCanvas != null)
-        {
-            upgradeMenuCanvas.gameObject.SetActive(false);
-        }
-
+        SetActiveMenuView(ActiveMenuView.None);
         RefreshWristAndScoreUI();
     }
 
@@ -433,6 +649,7 @@ public class GameProgressionManager : MonoBehaviour
         isGameOver = true;
         isRunActive = false;
         isSelectingUpgrade = false;
+        isPaused = false;
         CurrentKillStreak = 0;
         killStreakTimer = 0f;
         Time.timeScale = 1f;
@@ -456,32 +673,14 @@ public class GameProgressionManager : MonoBehaviour
             }
         }
 
-        if (upgradeMenuCanvas != null) upgradeMenuCanvas.gameObject.SetActive(false);
+        int finalScore = CurrentKills * 100 + RunBossesDefeated * 500 + MaxRunKillStreak * 50;
+        if (goFinalScoreValue != null) goFinalScoreValue.text = finalScore.ToString("N0");
+        if (goTotalKillsValue != null) goTotalKillsValue.text = CurrentKills.ToString();
+        if (goMaxStreakValue != null) goMaxStreakValue.text = $"x{Mathf.Max(1, MaxRunKillStreak)}";
+        if (goBestRecordValue != null) goBestRecordValue.text = BestKills.ToString();
+        if (goNewRecordBadge != null) goNewRecordBadge.gameObject.SetActive(isNewRecord);
 
-        if (altarMenuCanvas != null)
-        {
-            PlaceCanvasInFrontOfPlayer(altarMenuCanvas.transform, 1.65f, -0.05f);
-            altarMenuCanvas.gameObject.SetActive(true);
-        }
-
-        if (startPanelRoot != null) startPanelRoot.SetActive(false);
-        if (gameOverPanelRoot != null) gameOverPanelRoot.SetActive(true);
-
-        if (gameOverStatsText != null)
-        {
-            string diffName = currentDifficulty switch
-            {
-                GameDifficulty.Easy => "Easy",
-                GameDifficulty.Hardcore => "Hard",
-                _ => "Normal"
-            };
-            string recordTag = isNewRecord ? " (NEW RECORD!)" : "";
-            gameOverStatsText.text =
-                $"Difficulty: {diffName}\n" +
-                $"Level Reached: {CurrentLevel}\n" +
-                $"Kills: {CurrentKills}\n" +
-                $"🏆 Best Record: {BestKills}{recordTag}";
-        }
+        SetActiveMenuView(ActiveMenuView.GameOver, distance: 2.25f);
 
         if (gameOverClip != null)
         {
@@ -511,25 +710,32 @@ public class GameProgressionManager : MonoBehaviour
             }
         }
         activeLootOrbs.Clear();
+
+        DragonProjectile.ClearAllActive();
+        BossShieldCrystal.ClearAllActive();
+        ArcaneMissile.ClearAllActive();
+        if (eventBannerRoot != null) eventBannerRoot.SetActive(false);
     }
 
     // =========================================================================
-    // 2. KILL COUNTER, KILL STREAK, BOSS SPAWN & LOOT DROPS
+    // KILLS, STREAK, LOOT & LEVEL-UP
     // =========================================================================
 
     public void RegisterEnemyKill(Vector3 deathPosition, bool wasBoss, int customExpReward = 20, float customRuneChance = -1f)
     {
         CurrentKills++;
 
-        // Update Kill Streak (consecutive kills within 3.5 seconds)
-        if (killStreakTimer > 0f)
+        if (wasBoss)
         {
-            CurrentKillStreak++;
+            RunBossesDefeated++;
+            TotalBossesDefeated++;
+            PlayerPrefs.SetInt(TotalBossesPrefKey, TotalBossesDefeated);
         }
-        else
-        {
-            CurrentKillStreak = 1;
-        }
+
+        if (killStreakTimer > 0f) CurrentKillStreak++;
+        else CurrentKillStreak = 1;
+
+        if (CurrentKillStreak > MaxRunKillStreak) MaxRunKillStreak = CurrentKillStreak;
         killStreakTimer = killStreakWindow;
 
         if (CurrentKills > BestKills)
@@ -538,7 +744,6 @@ public class GameProgressionManager : MonoBehaviour
             PlayerPrefs.SetInt(BestKillsPrefKey, BestKills);
         }
 
-        // 1. Spawn EXP Gem Orbs (1 gem of 20 EXP for normal orc, 5 big gems for Boss)
         int orbCount = wasBoss ? Mathf.Max(1, bossExpOrbCount) : 1;
         int expPerOrb = customExpReward > 0 ? customExpReward : baseOrcExpReward;
 
@@ -550,7 +755,6 @@ public class GameProgressionManager : MonoBehaviour
             SpawnLootOrb(LootOrb.LootType.ExperienceOrb, deathPosition + offset, expPerOrb, 0f, expPickupClip, isBigBossOrb: wasBoss);
         }
 
-        // 2. 20% chance for Health Rune (+30 HP), 100% from Boss
         float runeChance = customRuneChance >= 0f ? customRuneChance : healthRuneDropChance;
         if (wasBoss || Random.value <= runeChance)
         {
@@ -558,12 +762,8 @@ public class GameProgressionManager : MonoBehaviour
             SpawnLootOrb(LootOrb.LootType.HealthRune, deathPosition + runeOffset, 0, healthRuneHealAmount, healthRunePickupClip, isBigBossOrb: false);
         }
 
-        // 3. Check Boss spawn every N kills
         if (enemySpawner == null) enemySpawner = Object.FindAnyObjectByType<EnemySpawner>();
-        if (enemySpawner != null)
-        {
-            enemySpawner.NotifyEnemyKilled(CurrentKills);
-        }
+        if (enemySpawner != null) enemySpawner.NotifyEnemyKilled(CurrentKills);
 
         RefreshWristAndScoreUI();
     }
@@ -573,10 +773,7 @@ public class GameProgressionManager : MonoBehaviour
         SyncDefaultGemPrefabs();
 
         LootOrb orb = null;
-        while (lootPool.Count > 0 && orb == null)
-        {
-            orb = lootPool.Pop();
-        }
+        while (lootPool.Count > 0 && orb == null) orb = lootPool.Pop();
 
         if (orb == null)
         {
@@ -588,11 +785,7 @@ public class GameProgressionManager : MonoBehaviour
         orb.bossExpGemPrefab = bossExpGemPrefab;
         orb.healthRunePrefab = healthRunePrefab;
 
-        if (!activeLootOrbs.Contains(orb))
-        {
-            activeLootOrbs.Add(orb);
-        }
-
+        if (!activeLootOrbs.Contains(orb)) activeLootOrbs.Add(orb);
         orb.InitLoot(type, position, expVal, healVal, clip, isBigBossOrb);
     }
 
@@ -602,10 +795,6 @@ public class GameProgressionManager : MonoBehaviour
         activeLootOrbs.Remove(orb);
         lootPool.Push(orb);
     }
-
-    // =========================================================================
-    // 3. EXP, LEVEL-UP & ROGUELIKE 3-CARD SELECTION
-    // =========================================================================
 
     public void AddExperience(int amount)
     {
@@ -624,7 +813,7 @@ public class GameProgressionManager : MonoBehaviour
 
         RefreshWristAndScoreUI();
 
-        if (pendingLevelUps > 0 && !isSelectingUpgrade)
+        if (pendingLevelUps > 0 && !isSelectingUpgrade && !isPaused)
         {
             OpenUpgradeSelectionWindow();
         }
@@ -636,13 +825,13 @@ public class GameProgressionManager : MonoBehaviour
         pendingLevelUps--;
 
         isSelectingUpgrade = true;
-        Time.timeScale = 0f; // Pause game world while VR head/hand tracking remains active
+        Time.timeScale = 0f;
 
         PickThreeRandomUpgrades();
 
         if (upgradeHeaderText != null)
         {
-            upgradeHeaderText.text = "✨ Level Up! Choose an Upgrade ✨";
+            upgradeHeaderText.text = $"LEVEL {CurrentLevel}  —  CHOOSE AN UPGRADE";
         }
 
         for (int i = 0; i < 3; i++)
@@ -650,17 +839,17 @@ public class GameProgressionManager : MonoBehaviour
             UpgradeDefinition def = GetUpgradeDef(currentOfferedUpgrades[i]);
             if (upgradeCardTitleTexts[i] != null) upgradeCardTitleTexts[i].text = def.Title;
             if (upgradeCardDescTexts[i] != null) upgradeCardDescTexts[i].text = def.Description;
-            if (upgradeCardBgImages[i] != null)
+            if (upgradeCardButtons[i] != null)
             {
-                upgradeCardBgImages[i].color = Color.Lerp(new Color(0.12f, 0.14f, 0.20f, 0.96f), def.AccentColor, 0.25f);
+                upgradeCardButtons[i].BaseBgColor = Color.Lerp(FantasyUITheme.CardBg, def.AccentColor, 0.16f);
+                upgradeCardButtons[i].BaseBorderColor = def.AccentColor;
+                upgradeCardButtons[i].HoverBorderColor = FantasyUITheme.GoldGlow;
+                if (upgradeCardButtons[i].Background != null) upgradeCardButtons[i].Background.color = upgradeCardButtons[i].BaseBgColor;
+                if (upgradeCardButtons[i].Border != null) upgradeCardButtons[i].Border.color = def.AccentColor;
             }
         }
 
-        if (upgradeMenuCanvas != null)
-        {
-            PlaceCanvasInFrontOfPlayer(upgradeMenuCanvas.transform, 1.5f, 0.0f);
-            upgradeMenuCanvas.gameObject.SetActive(true);
-        }
+        SetActiveMenuView(ActiveMenuView.LevelUp, distance: 2.0f);
 
         if (levelUpClip != null)
         {
@@ -677,10 +866,7 @@ public class GameProgressionManager : MonoBehaviour
         int first = Random.Range(0, total);
         int second = (first + Random.Range(1, total)) % total;
         int third = (second + Random.Range(1, total)) % total;
-        while (third == first || third == second)
-        {
-            third = (third + 1) % total;
-        }
+        while (third == first || third == second) third = (third + 1) % total;
 
         currentOfferedUpgrades[0] = AllUpgrades[first].Id;
         currentOfferedUpgrades[1] = AllUpgrades[second].Id;
@@ -711,10 +897,7 @@ public class GameProgressionManager : MonoBehaviour
         else
         {
             isSelectingUpgrade = false;
-            if (upgradeMenuCanvas != null)
-            {
-                upgradeMenuCanvas.gameObject.SetActive(false);
-            }
+            SetActiveMenuView(ActiveMenuView.None);
             Time.timeScale = 1f;
         }
 
@@ -727,45 +910,18 @@ public class GameProgressionManager : MonoBehaviour
 
         switch (upgrade)
         {
-            case UpgradeId.FireballDamage:
-                if (gestureCaster != null) gestureCaster.fireballDamageMultiplier *= 1.25f;
-                break;
-
-            case UpgradeId.FireballRadius:
-                if (gestureCaster != null) gestureCaster.fireballExplosionRadiusMultiplier *= 1.30f;
-                break;
-
-            case UpgradeId.DoubleFireball:
-                if (gestureCaster != null) gestureCaster.extraFireballCount += 1;
-                break;
-
-            case UpgradeId.LightningDamage:
-                if (gestureCaster != null) gestureCaster.lightningDamagePerTick *= 1.25f;
-                break;
-
-            case UpgradeId.LightningDuration:
-                if (gestureCaster != null) gestureCaster.UpgradeLightningDuration(2.0f);
-                break;
-
-            case UpgradeId.ChainLightning:
-                if (gestureCaster != null) gestureCaster.chainLightningTargets += 2;
-                break;
-
-            case UpgradeId.FrostDuration:
-                if (gestureCaster != null) gestureCaster.frostFreezeDuration += 2.0f;
-                break;
-
-            case UpgradeId.FrostCooldown:
-                if (gestureCaster != null) gestureCaster.frostCooldown *= 0.75f;
-                break;
-
-            case UpgradeId.MaxHealthAndHeal:
-                if (playerHealth != null) playerHealth.UpgradeMaxHealthAndHeal(25f, 50f);
-                break;
-
-            case UpgradeId.ShieldDuration:
-                if (gestureCaster != null) gestureCaster.shieldDuration += 2.0f;
-                break;
+            case UpgradeId.FireballDamage:   if (gestureCaster != null) gestureCaster.fireballDamageMultiplier *= 1.25f; break;
+            case UpgradeId.FireballRadius:   if (gestureCaster != null) gestureCaster.fireballExplosionRadiusMultiplier *= 1.30f; break;
+            case UpgradeId.DoubleFireball:   if (gestureCaster != null) gestureCaster.extraFireballCount += 1; break;
+            case UpgradeId.LightningDamage:  if (gestureCaster != null) gestureCaster.lightningDamagePerTick *= 1.25f; break;
+            case UpgradeId.LightningDuration:if (gestureCaster != null) gestureCaster.UpgradeLightningDuration(2.0f); break;
+            case UpgradeId.ChainLightning:   if (gestureCaster != null) gestureCaster.chainLightningTargets += 2; break;
+            case UpgradeId.FrostDuration:    if (gestureCaster != null) gestureCaster.frostFreezeDuration += 2.0f; break;
+            case UpgradeId.FrostCooldown:    if (gestureCaster != null) gestureCaster.frostCooldown *= 0.75f; break;
+            case UpgradeId.MaxHealthAndHeal:    if (playerHealth != null) playerHealth.UpgradeMaxHealthAndHeal(25f, 50f); break;
+            case UpgradeId.ShieldDuration:      if (gestureCaster != null) gestureCaster.shieldDuration += 2.0f; break;
+            case UpgradeId.ArcaneMissilesBolts: if (gestureCaster != null) gestureCaster.bonusArcaneMissiles += 2; break;
+            case UpgradeId.WindShockwaveForce:  if (gestureCaster != null) gestureCaster.windShockwaveForceMultiplier += 0.50f; break;
         }
     }
 
@@ -777,6 +933,17 @@ public class GameProgressionManager : MonoBehaviour
             float expRatio = ExpToNextLevel > 0 ? (float)CurrentExp / ExpToNextLevel : 0f;
             int bossInterval = enemySpawner != null ? Mathf.Max(1, enemySpawner.killsToSpawnBoss) : 15;
             playerHealth.UpdateProgressionUI(CurrentLevel, expRatio, CurrentKills, bossInterval, CurrentKillStreak, KillStreakExpMultiplier);
+        }
+    }
+
+    private void PlayUIHoverFeedback()
+    {
+        VRHaptics.SendPulse(XRNode.RightHand, 0.12f, 0.025f);
+        AudioClip clip = uiHoverClip != null ? uiHoverClip : uiClickClip;
+        if (clip != null)
+        {
+            Vector3 pos = Camera.main != null ? Camera.main.transform.position : transform.position;
+            ObjectPoolManager.Play3DSoundAtPoint(clip, pos, 0.35f, 1.35f, 1.0f, 15f);
         }
     }
 
@@ -802,7 +969,7 @@ public class GameProgressionManager : MonoBehaviour
     }
 
     // =========================================================================
-    // 4. RIGHT HAND LASER POINTER FOR MENUS & CARDS (WORKS AT TIME.TIMESCALE = 0)
+    // UNIFIED VR LASER POINTER & SMOOTH HOVER / CLICK INTERACTION
     // =========================================================================
 
     private void EnsurePointerLaser()
@@ -814,46 +981,64 @@ public class GameProgressionManager : MonoBehaviour
         pointerLaser = laserObj.AddComponent<LineRenderer>();
         pointerLaser.useWorldSpace = true;
         pointerLaser.positionCount = 2;
-        pointerLaser.startWidth = 0.012f;
-        pointerLaser.endWidth = 0.005f;
+        pointerLaser.startWidth = 0.010f;
+        pointerLaser.endWidth = 0.004f;
         pointerLaser.sharedMaterial = ObjectPoolManager.GetAdditiveParticleMaterial();
-        pointerLaser.startColor = new Color(1f, 0.85f, 0.25f, 0.95f);
-        pointerLaser.endColor = new Color(1f, 0.45f, 0.1f, 0.95f);
+        pointerLaser.startColor = FantasyUITheme.GoldGlow;
+        pointerLaser.endColor = FantasyUITheme.ArcaneCyan;
         pointerLaser.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         pointerLaser.receiveShadows = false;
         pointerLaser.enabled = false;
     }
 
+    private List<FantasyUITheme.UIButtonEntry> GetCurrentMenuButtons()
+    {
+        switch (currentMenuView)
+        {
+            case ActiveMenuView.MainMenu:  return mainMenuButtons;
+            case ActiveMenuView.Controls:  return controlsButtons;
+            case ActiveMenuView.PauseMenu: return pauseMenuButtons;
+            case ActiveMenuView.GameOver:  return gameOverButtons;
+            case ActiveMenuView.LevelUp:   return levelUpButtons;
+            default:                       return null;
+        }
+    }
+
     private void UpdateMenuLaserAndInput()
     {
-        bool menuVisible = (upgradeMenuCanvas != null && upgradeMenuCanvas.gameObject.activeInHierarchy) ||
-                           (altarMenuCanvas != null && altarMenuCanvas.gameObject.activeInHierarchy);
-
-        if (!menuVisible)
+        List<FantasyUITheme.UIButtonEntry> activeBtns = GetCurrentMenuButtons();
+        if (activeBtns == null || currentMenuView == ActiveMenuView.None)
         {
             if (pointerLaser != null && pointerLaser.enabled) pointerLaser.enabled = false;
+            lastHoveredButton = null;
             wasRightTriggerHeldLastFrame = IsRightTriggerCurrentlyPressed();
             return;
         }
 
+        // Quick PC keyboard shortcuts for Editor testing
         if (Keyboard.current != null)
         {
-            if (isSelectingUpgrade)
+            if (currentMenuView == ActiveMenuView.LevelUp)
             {
                 if (Keyboard.current.digit1Key.wasPressedThisFrame) { SelectUpgradeCard(0); return; }
                 if (Keyboard.current.digit2Key.wasPressedThisFrame) { SelectUpgradeCard(1); return; }
                 if (Keyboard.current.digit3Key.wasPressedThisFrame) { SelectUpgradeCard(2); return; }
             }
-            else if (!isRunActive)
+            else if (currentMenuView == ActiveMenuView.MainMenu)
             {
-                if (Keyboard.current.spaceKey.wasPressedThisFrame || Keyboard.current.enterKey.wasPressedThisFrame)
-                {
-                    StartNewGameRun();
-                    return;
-                }
+                if (Keyboard.current.spaceKey.wasPressedThisFrame || Keyboard.current.enterKey.wasPressedThisFrame) { StartNewGameRun(); return; }
                 if (Keyboard.current.digit1Key.wasPressedThisFrame) SelectDifficulty(0);
                 if (Keyboard.current.digit2Key.wasPressedThisFrame) SelectDifficulty(1);
                 if (Keyboard.current.digit3Key.wasPressedThisFrame) SelectDifficulty(2);
+                if (Keyboard.current.tabKey.wasPressedThisFrame) ToggleSelectedArena();
+            }
+            else if (currentMenuView == ActiveMenuView.Controls)
+            {
+                if (Keyboard.current.spaceKey.wasPressedThisFrame || Keyboard.current.enterKey.wasPressedThisFrame) { OnControlsBackClicked(); return; }
+            }
+            else if (currentMenuView == ActiveMenuView.GameOver)
+            {
+                if (Keyboard.current.spaceKey.wasPressedThisFrame || Keyboard.current.enterKey.wasPressedThisFrame) { StartNewGameRun(); return; }
             }
         }
 
@@ -862,79 +1047,61 @@ public class GameProgressionManager : MonoBehaviour
         {
             pointerLaser.enabled = true;
             pointerLaser.SetPosition(0, pointerRay.origin);
-            pointerLaser.SetPosition(1, pointerRay.origin + pointerRay.direction * 2.5f);
+            pointerLaser.SetPosition(1, pointerRay.origin + pointerRay.direction * 3.0f);
+        }
+
+        FantasyUITheme.UIButtonEntry hovered = null;
+        for (int i = 0; i < activeBtns.Count; i++)
+        {
+            FantasyUITheme.UIButtonEntry entry = activeBtns[i];
+            if (entry != null && IsRayHittingRectTransform(pointerRay, entry.Rect, out Vector3 hitPt))
+            {
+                hovered = entry;
+                if (pointerLaser != null) pointerLaser.SetPosition(1, hitPt);
+                break;
+            }
+        }
+
+        // Hover enter sound + micro haptic pulse
+        if (hovered != null && hovered != lastHoveredButton)
+        {
+            PlayUIHoverFeedback();
+        }
+        lastHoveredButton = hovered;
+
+        // Smooth Scale 1.05x & glowing border highlight on all buttons in active menu
+        float dt = Time.unscaledDeltaTime;
+        for (int i = 0; i < activeBtns.Count; i++)
+        {
+            FantasyUITheme.UIButtonEntry entry = activeBtns[i];
+            if (entry == null || entry.Rect == null) continue;
+
+            bool isHov = (entry == hovered);
+            float targetScale = isHov ? 1.05f : 1.0f;
+            entry.CurrentScale = Mathf.Lerp(entry.CurrentScale, targetScale, dt * 14f);
+            entry.Rect.localScale = new Vector3(entry.CurrentScale, entry.CurrentScale, 1f);
+
+            if (entry.Border != null)
+            {
+                Color targetBorder = isHov ? entry.HoverBorderColor : entry.BaseBorderColor;
+                entry.Border.color = Color.Lerp(entry.Border.color, targetBorder, dt * 14f);
+            }
+            if (entry.Background != null)
+            {
+                Color targetBg = isHov
+                    ? Color.Lerp(entry.BaseBgColor, entry.HoverBorderColor, 0.14f)
+                    : entry.BaseBgColor;
+                entry.Background.color = Color.Lerp(entry.Background.color, targetBg, dt * 14f);
+            }
         }
 
         bool triggerNow = IsRightTriggerCurrentlyPressed();
         bool triggerJustPressed = triggerNow && !wasRightTriggerHeldLastFrame;
         wasRightTriggerHeldLastFrame = triggerNow;
 
-        if (isSelectingUpgrade)
+        if (triggerJustPressed && hovered != null)
         {
-            int hoveredCard = -1;
-            for (int i = 0; i < 3; i++)
-            {
-                if (IsRayHittingRectTransform(pointerRay, upgradeCardRects[i], out Vector3 hitPt))
-                {
-                    hoveredCard = i;
-                    if (pointerLaser != null) pointerLaser.SetPosition(1, hitPt);
-                    break;
-                }
-            }
-
-            for (int i = 0; i < 3; i++)
-            {
-                if (upgradeCardRects[i] != null)
-                {
-                    upgradeCardRects[i].localScale = (i == hoveredCard) ? new Vector3(1.07f, 1.07f, 1f) : Vector3.one;
-                }
-            }
-
-            if (triggerJustPressed && hoveredCard >= 0)
-            {
-                SelectUpgradeCard(hoveredCard);
-            }
-        }
-        else if (altarMenuCanvas != null && altarMenuCanvas.gameObject.activeInHierarchy)
-        {
-            if (startPanelRoot != null && startPanelRoot.activeSelf && startMenuButtonRects != null)
-            {
-                int hoveredBtn = -1;
-                for (int i = 0; i < startMenuButtonRects.Length; i++)
-                {
-                    if (IsRayHittingRectTransform(pointerRay, startMenuButtonRects[i], out Vector3 hitPt))
-                    {
-                        hoveredBtn = i;
-                        if (pointerLaser != null) pointerLaser.SetPosition(1, hitPt);
-                        break;
-                    }
-                }
-
-                for (int i = 0; i < startMenuButtonRects.Length; i++)
-                {
-                    if (startMenuButtonRects[i] != null)
-                    {
-                        startMenuButtonRects[i].localScale = (i == hoveredBtn) ? new Vector3(1.06f, 1.06f, 1f) : Vector3.one;
-                    }
-                }
-
-                if (triggerJustPressed && hoveredBtn >= 0)
-                {
-                    if (hoveredBtn < 3) SelectDifficulty(hoveredBtn);
-                    else if (hoveredBtn == 3) StartNewGameRun();
-                }
-            }
-            else if (gameOverPanelRoot != null && gameOverPanelRoot.activeSelf && retryButtonRect != null)
-            {
-                bool hovered = IsRayHittingRectTransform(pointerRay, retryButtonRect, out Vector3 hitPt);
-                if (hovered && pointerLaser != null) pointerLaser.SetPosition(1, hitPt);
-                retryButtonRect.localScale = hovered ? new Vector3(1.07f, 1.07f, 1f) : Vector3.one;
-
-                if (triggerJustPressed && hovered)
-                {
-                    StartNewGameRun();
-                }
-            }
+            hovered.OnClick?.Invoke();
         }
     }
 
@@ -986,9 +1153,7 @@ public class GameProgressionManager : MonoBehaviour
 
         Plane plane = new Plane(rect.forward, rect.position);
         if (!plane.Raycast(ray, out float enterDist) || enterDist <= 0f || enterDist > 12f)
-        {
             return false;
-        }
 
         hitWorldPoint = ray.GetPoint(enterDist);
         Vector3 localPt = rect.InverseTransformPoint(hitWorldPoint);
@@ -996,74 +1161,254 @@ public class GameProgressionManager : MonoBehaviour
     }
 
     // =========================================================================
-    // 5. WORLD SPACE UI GENERATION (ENGLISH LOCALIZATION)
+    // POLISHED FANTASY UI BUILDERS (ALL ENGLISH, TEXTMESHPRO, 9-SLICE ROUNDED)
     // =========================================================================
 
-    private void EnsureAltarMenuUI()
+    private void BuildAllMenus()
     {
-        if (altarMenuCanvas != null) return;
+        if (altarMenuCanvas == null)
+        {
+            GameObject canvasObj = new GameObject("AltarMenuCanvas", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster), typeof(VRBase.VRCanvas));
+            altarMenuCanvas = canvasObj.GetComponent<Canvas>();
+            altarMenuCanvas.renderMode = RenderMode.WorldSpace;
 
-        GameObject canvasObj = new GameObject("AltarMenuCanvas", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster), typeof(VRBase.VRCanvas));
-        altarMenuCanvas = canvasObj.GetComponent<Canvas>();
-        altarMenuCanvas.renderMode = RenderMode.WorldSpace;
+            RectTransform canvasRect = canvasObj.GetComponent<RectTransform>();
+            canvasRect.sizeDelta = new Vector2(960f, 620f);
+            canvasRect.localScale = Vector3.one * 0.0022f;
+        }
 
-        RectTransform canvasRect = canvasObj.GetComponent<RectTransform>();
-        canvasRect.sizeDelta = new Vector2(680f, 460f);
-        canvasRect.localScale = new Vector3(0.0022f, 0.0022f, 0.0022f);
+        Transform root = altarMenuCanvas.transform;
+        BuildMainMenuHub(root);
+        BuildControlsSpellbookPanel(root);
+        BuildPauseMenuPanel(root);
+        BuildGameOverPanel(root);
+    }
 
-        GameObject bgObj = CreateUIImage("AltarBackground", canvasRect, Vector2.zero, new Vector2(680f, 460f), new Color(0.08f, 0.09f, 0.14f, 0.94f));
+    private void BuildMainMenuHub(Transform parent)
+    {
+        mainMenuPanel = FantasyUITheme.CreateRoundedPanel(
+            "MainMenuHubPanel", parent, Vector2.zero, new Vector2(940f, 610f),
+            FantasyUITheme.PanelBg, FantasyUITheme.GoldAccent, out _, out _);
+        Transform p = mainMenuPanel.transform;
 
-        // --- START MENU PANEL ---
-        startPanelRoot = new GameObject("StartMenuPanel", typeof(RectTransform));
-        RectTransform startRect = startPanelRoot.GetComponent<RectTransform>();
-        startRect.SetParent(bgObj.transform, false);
-        startRect.sizeDelta = new Vector2(680f, 460f);
+        // Header
+        FantasyUITheme.CreateTMP("Title", p, new Vector2(0f, 250f), new Vector2(860f, 56f),
+            "MAGE ARENA VR", 44f, FontStyles.Bold, FantasyUITheme.GoldGlow, TextAlignmentOptions.Center);
+        FantasyUITheme.CreateTMP("Subtitle", p, new Vector2(0f, 206f), new Vector2(860f, 32f),
+            "Choose Your Arena & Master the Elements", 19f, FontStyles.Normal, FantasyUITheme.TextMuted, TextAlignmentOptions.Center);
+        FantasyUITheme.CreateDividerLine(p, new Vector2(0f, 180f), 820f, new Color(0.95f, 0.76f, 0.28f, 0.45f));
 
-        altarTitleText = CreateUIText("TitleText", startRect, new Vector2(0f, 165f), new Vector2(620f, 55f),
-            "⚔️ MAGIC VR: MAGE ALTAR ⚔️", 30, FontStyle.Bold, new Color(1f, 0.85f, 0.35f, 1f));
+        // Block 1: Arena Selection Cards
+        FantasyUITheme.CreateTMP("ArenaLabel", p, new Vector2(0f, 152f), new Vector2(820f, 28f),
+            "SELECT ARENA", 16f, FontStyles.Bold, FantasyUITheme.GoldAccent, TextAlignmentOptions.Center);
 
-        altarBestRecordText = CreateUIText("BestRecordText", startRect, new Vector2(0f, 110f), new Vector2(600f, 40f),
-            $"🏆 Best Kills: {BestKills}", 22, FontStyle.Bold, new Color(0.45f, 0.95f, 1f, 1f));
+        forestArenaCardBtn = FantasyUITheme.CreateButton(
+            "ForestArenaCard", p, new Vector2(-215f, 68f), new Vector2(405f, 128f),
+            "", 20f, FantasyUITheme.CardBg, FantasyUITheme.ForestEmerald, FantasyUITheme.GoldGlow,
+            () => SelectArena(ArenaManager.ArenaType.Forest));
+        FantasyUITheme.CreateTMP("ForestTitle", forestArenaCardBtn.Rect, new Vector2(0f, 26f), new Vector2(375f, 38f),
+            "FOREST ARENA", 25f, FontStyles.Bold, FantasyUITheme.ForestEmerald, TextAlignmentOptions.Center);
+        FantasyUITheme.CreateTMP("ForestDesc", forestArenaCardBtn.Rect, new Vector2(0f, -20f), new Vector2(375f, 52f),
+            "Daylight Woods • Melee Orc Hordes\nForest Boss", 16f, FontStyles.Normal, FantasyUITheme.TextMuted, TextAlignmentOptions.Center);
+        mainMenuButtons.Add(forestArenaCardBtn);
 
-        CreateUIText("DifficultyLabel", startRect, new Vector2(0f, 58f), new Vector2(540f, 32f),
-            "Select Difficulty (affects Orc HP & Speed):", 18, FontStyle.Normal, new Color(0.85f, 0.88f, 0.95f, 1f));
+        infernoArenaCardBtn = FantasyUITheme.CreateButton(
+            "InfernoArenaCard", p, new Vector2(215f, 68f), new Vector2(405f, 128f),
+            "", 20f, FantasyUITheme.CardBgDark, FantasyUITheme.SubtleBorder, FantasyUITheme.GoldGlow,
+            () => SelectArena(ArenaManager.ArenaType.Inferno));
+        FantasyUITheme.CreateTMP("InfernoTitle", infernoArenaCardBtn.Rect, new Vector2(0f, 26f), new Vector2(375f, 38f),
+            "INFERNO ARENA", 25f, FontStyles.Bold, FantasyUITheme.InfernoOrange, TextAlignmentOptions.Center);
+        FantasyUITheme.CreateTMP("InfernoDesc", infernoArenaCardBtn.Rect, new Vector2(0f, -20f), new Vector2(375f, 52f),
+            "Volcanic Lava • 4 Elemental Dragons\nOverlord Event", 16f, FontStyles.Normal, FantasyUITheme.TextMuted, TextAlignmentOptions.Center);
+        mainMenuButtons.Add(infernoArenaCardBtn);
 
-        startMenuButtonRects = new RectTransform[4];
-        string[] diffNames = { "Difficulty: Easy\n(HP 75%)", "Difficulty: Normal\n(HP 100%)", "Difficulty: Hard\n(HP 150%)" };
+        // Block 2: Difficulty Selector (EASY / NORMAL / HARD)
+        FantasyUITheme.CreateTMP("DiffLabel", p, new Vector2(0f, -18f), new Vector2(820f, 26f),
+            "DIFFICULTY", 16f, FontStyles.Bold, FantasyUITheme.GoldAccent, TextAlignmentOptions.Center);
+
+        string[] diffTitles = { "EASY", "NORMAL", "HARD" };
         for (int i = 0; i < 3; i++)
         {
             int idx = i;
-            float xPos = (i - 1) * 205f;
-            Button btn = CreateUIButton($"DiffBtn_{i}", startRect, new Vector2(xPos, -5f), new Vector2(194f, 74f),
-                diffNames[i], 17, new Color(0.18f, 0.20f, 0.26f, 0.95f), () => SelectDifficulty(idx));
-            difficultyButtonImages[i] = btn.GetComponent<Image>();
-            startMenuButtonRects[i] = btn.GetComponent<RectTransform>();
+            float xPos = (i - 1) * 276f;
+            FantasyUITheme.UIButtonEntry dBtn = FantasyUITheme.CreateButton(
+                $"DifficultyBtn_{i}", p, new Vector2(xPos, -64f), new Vector2(256f, 54f),
+                diffTitles[i], 21f, FantasyUITheme.CardBgDark, FantasyUITheme.SubtleBorder, FantasyUITheme.GoldGlow,
+                () => SelectDifficulty(idx));
+            difficultyButtons[i] = dBtn;
+            mainMenuButtons.Add(dBtn);
         }
 
-        Button startBtn = CreateUIButton("StartGameButton", startRect, new Vector2(0f, -125f), new Vector2(360f, 82f),
-            "▶ Start Game", 26, new Color(0.18f, 0.78f, 0.35f, 1f), StartNewGameRun);
-        startMenuButtonRects[3] = startBtn.GetComponent<RectTransform>();
+        // Block 3: Records Banner + START GAME & HOW TO PLAY / CONTROLS
+        FantasyUITheme.CreateRoundedPanel("StatsBar", p, new Vector2(0f, -124f), new Vector2(820f, 44f),
+            FantasyUITheme.CardBgDark, new Color(0.28f, 0.85f, 1f, 0.45f), out _, out _);
+        mainStatsBannerText = FantasyUITheme.CreateTMP("StatsText", p, new Vector2(0f, -124f), new Vector2(800f, 38f),
+            $"BEST KILLS: {BestKills}   |   BOSSES DEFEATED: {TotalBossesDefeated}",
+            18f, FontStyles.Bold, FantasyUITheme.ArcaneCyan, TextAlignmentOptions.Center);
 
-        CreateUIText("HintText", startRect, new Vector2(0f, -195f), new Vector2(640f, 30f),
-            "Aim with Right Hand ray and press Trigger (Space on PC)", 15, FontStyle.Italic, new Color(0.7f, 0.75f, 0.82f, 0.9f));
+        FantasyUITheme.UIButtonEntry startBtn = FantasyUITheme.CreateButton(
+            "StartGameBtn", p, new Vector2(-155f, -206f), new Vector2(490f, 78f),
+            "START GAME", 30f, new Color(0.86f, 0.42f, 0.08f, 0.98f), FantasyUITheme.GoldAccent, FantasyUITheme.GoldGlow,
+            StartNewGameRun);
+        mainMenuButtons.Add(startBtn);
 
-        // --- GAME OVER PANEL ---
-        gameOverPanelRoot = new GameObject("GameOverPanel", typeof(RectTransform));
-        RectTransform overRect = gameOverPanelRoot.GetComponent<RectTransform>();
-        overRect.SetParent(bgObj.transform, false);
-        overRect.sizeDelta = new Vector2(680f, 460f);
+        FantasyUITheme.UIButtonEntry controlsBtn = FantasyUITheme.CreateButton(
+            "HowToPlayBtn", p, new Vector2(260f, -206f), new Vector2(300f, 78f),
+            "HOW TO PLAY\nCONTROLS", 18f, FantasyUITheme.CardBg, FantasyUITheme.ArcaneCyan, FantasyUITheme.GoldGlow,
+            () => { PlayUIClickFeedback(); ShowControlsMenu(ActiveMenuView.MainMenu, firstLaunchMode: false); });
+        mainMenuButtons.Add(controlsBtn);
 
-        CreateUIText("GameOverTitle", overRect, new Vector2(0f, 155f), new Vector2(600f, 55f),
-            "💀 Game Over 💀", 34, FontStyle.Bold, new Color(1f, 0.28f, 0.28f, 1f));
+        FantasyUITheme.CreateTMP("MainHint", p, new Vector2(0f, -274f), new Vector2(860f, 26f),
+            "Point Right Controller at any button and press Trigger", 14f, FontStyles.Italic, FantasyUITheme.TextMuted, TextAlignmentOptions.Center);
 
-        gameOverStatsText = CreateUIText("GameOverStats", overRect, new Vector2(0f, 25f), new Vector2(600f, 150f),
-            "", 22, FontStyle.Bold, Color.white);
+        mainMenuPanel.SetActive(false);
+    }
 
-        Button retryBtn = CreateUIButton("PlayAgainButton", overRect, new Vector2(0f, -125f), new Vector2(360f, 82f),
-            "🔄 Play Again", 26, new Color(0.22f, 0.65f, 0.95f, 1f), StartNewGameRun);
-        retryButtonRect = retryBtn.GetComponent<RectTransform>();
+    private void BuildControlsSpellbookPanel(Transform parent)
+    {
+        controlsPanel = FantasyUITheme.CreateRoundedPanel(
+            "ControlsSpellbookPanel", parent, Vector2.zero, new Vector2(960f, 620f),
+            FantasyUITheme.PanelBg, FantasyUITheme.ArcaneCyan, out _, out _);
+        Transform p = controlsPanel.transform;
 
-        gameOverPanelRoot.SetActive(false);
+        FantasyUITheme.CreateTMP("ControlsTitle", p, new Vector2(0f, 260f), new Vector2(880f, 48f),
+            "CONTROLS & SPELLBOOK", 36f, FontStyles.Bold, FantasyUITheme.GoldGlow, TextAlignmentOptions.Center);
+        FantasyUITheme.CreateDividerLine(p, new Vector2(0f, 228f), 860f, new Color(0.28f, 0.85f, 1f, 0.45f));
+
+        // Left Controller Column
+        GameObject leftCol = FantasyUITheme.CreateRoundedPanel("LeftControllerColumn", p, new Vector2(-225f, 35f), new Vector2(430f, 345f),
+            FantasyUITheme.CardBgDark, new Color(0.28f, 0.85f, 1f, 0.55f), out _, out _);
+        FantasyUITheme.CreateTMP("LeftHeader", leftCol.transform, new Vector2(0f, 146f), new Vector2(400f, 34f),
+            "LEFT CONTROLLER", 22f, FontStyles.Bold, FantasyUITheme.ArcaneCyan, TextAlignmentOptions.Center);
+
+        // Actual left-hand bindings read from GestureCaster, ContinuousMove & GameProgressionManager
+        string leftLightningLabel = gestureCaster != null ? gestureCaster.leftLightningButton.ToString() : "Trigger";
+        AddControlRow(leftCol.transform, 90f,  $"[{leftLightningLabel}]", FantasyUITheme.ArcaneCyan,    "Stream Lightning",    "Hold to channel lightning arcs");
+        AddControlRow(leftCol.transform, 20f,  "[X Button]",              new Color(0.35f, 0.92f, 1f),  "Frost Nova",          "Freezes nearby enemies in 6.5m");
+        AddControlRow(leftCol.transform, -50f, "[Thumbstick]",            FantasyUITheme.ForestEmerald, "Smooth Movement",     "Walk across the battle arena");
+        AddControlRow(leftCol.transform, -120f,"[Menu / Y]",              FantasyUITheme.GoldAccent,    "Pause Menu",          "Pause game & view controls");
+
+        // Right Controller Column
+        GameObject rightCol = FantasyUITheme.CreateRoundedPanel("RightControllerColumn", p, new Vector2(225f, 35f), new Vector2(430f, 345f),
+            FantasyUITheme.CardBgDark, new Color(1.0f, 0.48f, 0.16f, 0.55f), out _, out _);
+        FantasyUITheme.CreateTMP("RightHeader", rightCol.transform, new Vector2(0f, 146f), new Vector2(400f, 34f),
+            "RIGHT CONTROLLER", 22f, FontStyles.Bold, FantasyUITheme.InfernoOrange, TextAlignmentOptions.Center);
+
+        // Actual right-hand bindings read from GestureCaster, Teleporter & SnapTurn
+        AddControlRow(rightCol.transform, 102f, "[Trigger]",       FantasyUITheme.InfernoOrange,        "Fireball & Shield", "Hold to charge; draw Square = Shield");
+        AddControlRow(rightCol.transform, 42f,  "[B Button]",      new Color(0.62f, 0.42f, 1f),         "Arcane Missiles",   "Fires 3 homing arcane bolts");
+        AddControlRow(rightCol.transform, -18f, "[Grip]",          new Color(0.75f, 0.95f, 1f),         "Wind Shockwave",    "Air blast: knockback & 1.2s stun");
+        AddControlRow(rightCol.transform, -78f, "[Stick Forward]", FantasyUITheme.ForestEmerald,        "Teleport Arc",      "Aim arc on platform & release");
+        AddControlRow(rightCol.transform, -138f,"[Stick L / R]",   FantasyUITheme.GoldAccent,           "Snap Turn & UI",    "Turn 45 deg; Trigger clicks UI");
+
+        // Combat Tips Section
+        FantasyUITheme.CreateRoundedPanel("CombatTipsBox", p, new Vector2(0f, -172f), new Vector2(880f, 54f),
+            new Color(0.14f, 0.11f, 0.08f, 0.95f), FantasyUITheme.GoldAccent, out _, out _);
+        FantasyUITheme.CreateTMP("CombatTipsText", p, new Vector2(0f, -172f), new Vector2(850f, 44f),
+            "TIP: Freeze enemies first, then shatter them with Fireball or Lightning for bonus combo damage!",
+            16f, FontStyles.Bold, FantasyUITheme.GoldGlow, TextAlignmentOptions.Center);
+
+        // Action / Back Button
+        controlsActionBtn = FantasyUITheme.CreateButton(
+            "ControlsBackBtn", p, new Vector2(0f, -248f), new Vector2(420f, 66f),
+            "BACK", 24f, new Color(0.16f, 0.56f, 0.34f, 0.98f), FantasyUITheme.GoldAccent, FantasyUITheme.GoldGlow,
+            OnControlsBackClicked);
+        controlsButtons.Add(controlsActionBtn);
+
+        controlsPanel.SetActive(false);
+    }
+
+    private void AddControlRow(Transform parent, float yPos, string badgeText, Color badgeColor, string title, string desc)
+    {
+        FantasyUITheme.CreateRoundedPanel($"Badge_{title}", parent, new Vector2(-132f, yPos), new Vector2(138f, 46f),
+            Color.Lerp(FantasyUITheme.CardBg, badgeColor, 0.28f), badgeColor, out _, out _);
+        FantasyUITheme.CreateTMP($"BadgeTxt_{title}", parent, new Vector2(-132f, yPos), new Vector2(130f, 40f),
+            badgeText, 15f, FontStyles.Bold, FantasyUITheme.TextPrimary, TextAlignmentOptions.Center);
+
+        FantasyUITheme.CreateTMP($"Title_{title}", parent, new Vector2(72f, yPos + 12f), new Vector2(252f, 24f),
+            title, 17f, FontStyles.Bold, FantasyUITheme.TextPrimary, TextAlignmentOptions.Left);
+        FantasyUITheme.CreateTMP($"Desc_{title}", parent, new Vector2(72f, yPos - 12f), new Vector2(252f, 24f),
+            desc, 13.5f, FontStyles.Normal, FantasyUITheme.TextMuted, TextAlignmentOptions.Left);
+    }
+
+    private void BuildPauseMenuPanel(Transform parent)
+    {
+        pausePanel = FantasyUITheme.CreateRoundedPanel(
+            "PauseMenuPanel", parent, Vector2.zero, new Vector2(560f, 520f),
+            FantasyUITheme.PanelBg, FantasyUITheme.GoldAccent, out _, out _);
+        Transform p = pausePanel.transform;
+
+        FantasyUITheme.CreateTMP("PauseTitle", p, new Vector2(0f, 195f), new Vector2(500f, 52f),
+            "GAME PAUSED", 38f, FontStyles.Bold, FantasyUITheme.GoldGlow, TextAlignmentOptions.Center);
+        FantasyUITheme.CreateDividerLine(p, new Vector2(0f, 156f), 440f, new Color(0.95f, 0.76f, 0.28f, 0.45f));
+
+        pauseMenuButtons.Add(FantasyUITheme.CreateButton(
+            "ResumeBtn", p, new Vector2(0f, 92f), new Vector2(400f, 66f),
+            "RESUME", 24f, new Color(0.16f, 0.62f, 0.34f, 0.98f), FantasyUITheme.ForestEmerald, FantasyUITheme.GoldGlow,
+            ResumeFromPause));
+
+        pauseMenuButtons.Add(FantasyUITheme.CreateButton(
+            "PauseControlsBtn", p, new Vector2(0f, 8f), new Vector2(400f, 66f),
+            "CONTROLS", 24f, FantasyUITheme.CardBg, FantasyUITheme.ArcaneCyan, FantasyUITheme.GoldGlow,
+            () => { PlayUIClickFeedback(); ShowControlsMenu(ActiveMenuView.PauseMenu, firstLaunchMode: false); }));
+
+        pauseMenuButtons.Add(FantasyUITheme.CreateButton(
+            "PauseRestartBtn", p, new Vector2(0f, -76f), new Vector2(400f, 66f),
+            "RESTART", 24f, FantasyUITheme.CardBg, FantasyUITheme.InfernoOrange, FantasyUITheme.GoldGlow,
+            StartNewGameRun));
+
+        pauseMenuButtons.Add(FantasyUITheme.CreateButton(
+            "PauseMainMenuBtn", p, new Vector2(0f, -160f), new Vector2(400f, 66f),
+            "MAIN MENU", 24f, FantasyUITheme.CardBgDark, FantasyUITheme.SubtleBorder, FantasyUITheme.DangerRed,
+            () => { PlayUIClickFeedback(); ShowStartAltarMenu(); }));
+
+        pausePanel.SetActive(false);
+    }
+
+    private void BuildGameOverPanel(Transform parent)
+    {
+        gameOverPanel = FantasyUITheme.CreateRoundedPanel(
+            "GameOverPanel", parent, Vector2.zero, new Vector2(820f, 540f),
+            FantasyUITheme.PanelBg, FantasyUITheme.DangerRed, out _, out _);
+        Transform p = gameOverPanel.transform;
+
+        FantasyUITheme.CreateTMP("GameOverTitle", p, new Vector2(0f, 205f), new Vector2(740f, 56f),
+            "GAME OVER", 44f, FontStyles.Bold, FantasyUITheme.DangerRed, TextAlignmentOptions.Center);
+
+        goNewRecordBadge = FantasyUITheme.CreateTMP("NewRecordBadge", p, new Vector2(0f, 156f), new Vector2(500f, 30f),
+            "NEW BEST RECORD!", 20f, FontStyles.Bold, FantasyUITheme.GoldGlow, TextAlignmentOptions.Center);
+        goNewRecordBadge.gameObject.SetActive(false);
+
+        FantasyUITheme.CreateDividerLine(p, new Vector2(0f, 134f), 700f, new Color(0.94f, 0.26f, 0.24f, 0.45f));
+
+        // 4 Stat Cards in a 2x2 grid
+        goFinalScoreValue = CreateStatCard(p, new Vector2(-185f, 52f), "FINAL SCORE", "0", FantasyUITheme.GoldGlow);
+        goTotalKillsValue = CreateStatCard(p, new Vector2(185f, 52f),  "TOTAL KILLS", "0", FantasyUITheme.TextPrimary);
+        goMaxStreakValue  = CreateStatCard(p, new Vector2(-185f, -54f),"MAX STREAK",  "x1", FantasyUITheme.ArcaneCyan);
+        goBestRecordValue = CreateStatCard(p, new Vector2(185f, -54f), "BEST RECORD", "0", FantasyUITheme.ForestEmerald);
+
+        // Action Buttons: PLAY AGAIN & MAIN MENU
+        gameOverButtons.Add(FantasyUITheme.CreateButton(
+            "PlayAgainBtn", p, new Vector2(-185f, -182f), new Vector2(340f, 74f),
+            "PLAY AGAIN", 26f, new Color(0.86f, 0.42f, 0.08f, 0.98f), FantasyUITheme.GoldAccent, FantasyUITheme.GoldGlow,
+            StartNewGameRun));
+
+        gameOverButtons.Add(FantasyUITheme.CreateButton(
+            "GameOverMainMenuBtn", p, new Vector2(185f, -182f), new Vector2(340f, 74f),
+            "MAIN MENU", 24f, FantasyUITheme.CardBg, FantasyUITheme.SubtleBorder, FantasyUITheme.ArcaneCyan,
+            () => { PlayUIClickFeedback(); ShowStartAltarMenu(); }));
+
+        gameOverPanel.SetActive(false);
+    }
+
+    private TextMeshProUGUI CreateStatCard(Transform parent, Vector2 pos, string label, string value, Color valueColor)
+    {
+        GameObject card = FantasyUITheme.CreateRoundedPanel($"Stat_{label}", parent, pos, new Vector2(340f, 88f),
+            FantasyUITheme.CardBgDark, FantasyUITheme.SubtleBorder, out _, out _);
+        FantasyUITheme.CreateTMP("Label", card.transform, new Vector2(0f, 22f), new Vector2(310f, 24f),
+            label, 15f, FontStyles.Bold, FantasyUITheme.TextMuted, TextAlignmentOptions.Center);
+        return FantasyUITheme.CreateTMP("Value", card.transform, new Vector2(0f, -14f), new Vector2(310f, 40f),
+            value, 30f, FontStyles.Bold, valueColor, TextAlignmentOptions.Center);
     }
 
     private void EnsureUpgradeSelectionUI()
@@ -1075,94 +1420,40 @@ public class GameProgressionManager : MonoBehaviour
         upgradeMenuCanvas.renderMode = RenderMode.WorldSpace;
 
         RectTransform canvasRect = canvasObj.GetComponent<RectTransform>();
-        canvasRect.sizeDelta = new Vector2(820f, 440f);
-        canvasRect.localScale = new Vector3(0.0020f, 0.0020f, 0.0020f);
+        canvasRect.sizeDelta = new Vector2(920f, 480f);
+        canvasRect.localScale = Vector3.one * 0.0021f;
 
-        GameObject panelBg = CreateUIImage("UpgradeWindowBg", canvasRect, Vector2.zero, new Vector2(820f, 440f), new Color(0.06f, 0.08f, 0.14f, 0.95f));
-        RectTransform bgRect = panelBg.GetComponent<RectTransform>();
+        GameObject panelBg = FantasyUITheme.CreateRoundedPanel("UpgradeWindowBg", canvasRect, Vector2.zero, new Vector2(920f, 480f),
+            FantasyUITheme.PanelBg, FantasyUITheme.GoldAccent, out _, out _);
+        Transform p = panelBg.transform;
 
-        upgradeHeaderText = CreateUIText("UpgradeHeader", bgRect, new Vector2(0f, 168f), new Vector2(780f, 50f),
-            "✨ Level Up! Choose an Upgrade ✨", 26, FontStyle.Bold, new Color(1f, 0.88f, 0.32f, 1f));
+        upgradeHeaderText = FantasyUITheme.CreateTMP("UpgradeHeader", p, new Vector2(0f, 186f), new Vector2(840f, 52f),
+            "LEVEL UP! CHOOSE AN UPGRADE", 30f, FontStyles.Bold, FantasyUITheme.GoldGlow, TextAlignmentOptions.Center);
+        FantasyUITheme.CreateDividerLine(p, new Vector2(0f, 152f), 820f, new Color(0.95f, 0.76f, 0.28f, 0.45f));
 
         for (int i = 0; i < 3; i++)
         {
             int cardIdx = i;
-            float xPos = (i - 1) * 255f;
+            float xPos = (i - 1) * 282f;
 
-            Button cardBtn = CreateUIButton($"UpgradeCard_{i}", bgRect, new Vector2(xPos, -5f), new Vector2(236f, 250f),
-                "", 18, new Color(0.14f, 0.18f, 0.26f, 0.98f), () => SelectUpgradeCard(cardIdx));
+            FantasyUITheme.UIButtonEntry cardBtn = FantasyUITheme.CreateButton(
+                $"UpgradeCard_{i}", p, new Vector2(xPos, -12f), new Vector2(260f, 276f),
+                "", 18f, FantasyUITheme.CardBg, FantasyUITheme.ArcaneCyan, FantasyUITheme.GoldGlow,
+                () => SelectUpgradeCard(cardIdx));
+            upgradeCardButtons[i] = cardBtn;
+            levelUpButtons.Add(cardBtn);
 
-            RectTransform cardRect = cardBtn.GetComponent<RectTransform>();
-            upgradeCardRects[i] = cardRect;
-            upgradeCardBgImages[i] = cardBtn.GetComponent<Image>();
-
-            upgradeCardTitleTexts[i] = CreateUIText($"CardTitle_{i}", cardRect, new Vector2(0f, 65f), new Vector2(216f, 65f),
-                "UPGRADE", 20, FontStyle.Bold, new Color(1f, 0.92f, 0.45f, 1f));
-
-            upgradeCardDescTexts[i] = CreateUIText($"CardDesc_{i}", cardRect, new Vector2(0f, -25f), new Vector2(216f, 100f),
-                "Upgrade Description", 17, FontStyle.Normal, new Color(0.9f, 0.95f, 1f, 1f));
-
-            CreateUIText($"CardPrompt_{i}", cardRect, new Vector2(0f, -98f), new Vector2(200f, 28f),
-                $"[Press Trigger / {i + 1}]", 14, FontStyle.Italic, new Color(0.55f, 0.88f, 1f, 0.9f));
+            upgradeCardTitleTexts[i] = FantasyUITheme.CreateTMP($"CardTitle_{i}", cardBtn.Rect, new Vector2(0f, 70f), new Vector2(236f, 70f),
+                "UPGRADE", 22f, FontStyles.Bold, FantasyUITheme.GoldGlow, TextAlignmentOptions.Center);
+            upgradeCardDescTexts[i] = FantasyUITheme.CreateTMP($"CardDesc_{i}", cardBtn.Rect, new Vector2(0f, -20f), new Vector2(236f, 100f),
+                "Description", 17f, FontStyles.Normal, FantasyUITheme.TextPrimary, TextAlignmentOptions.Center);
+            FantasyUITheme.CreateTMP($"CardPrompt_{i}", cardBtn.Rect, new Vector2(0f, -106f), new Vector2(220f, 28f),
+                $"[Trigger / Key {i + 1}]", 14f, FontStyles.Italic, FantasyUITheme.ArcaneCyan, TextAlignmentOptions.Center);
         }
 
-        CreateUIText("UpgradeFooterHint", bgRect, new Vector2(0f, -178f), new Vector2(760f, 32f),
-            "Game Paused • Aim with Right Hand ray at a card and press Trigger", 16, FontStyle.Italic, new Color(0.75f, 0.82f, 0.92f, 0.9f));
+        FantasyUITheme.CreateTMP("UpgradeFooter", p, new Vector2(0f, -196f), new Vector2(820f, 28f),
+            "Game Paused  •  Point Right Controller at a card and press Trigger", 15f, FontStyles.Italic, FantasyUITheme.TextMuted, TextAlignmentOptions.Center);
 
         upgradeMenuCanvas.gameObject.SetActive(false);
-    }
-
-    private GameObject CreateUIImage(string objName, RectTransform parent, Vector2 anchoredPos, Vector2 size, Color color)
-    {
-        GameObject go = new GameObject(objName, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-        RectTransform rect = go.GetComponent<RectTransform>();
-        rect.SetParent(parent, false);
-        rect.anchoredPosition = anchoredPos;
-        rect.sizeDelta = size;
-
-        Image img = go.GetComponent<Image>();
-        img.sprite = PlayerHealth.GetSolidSprite();
-        img.color = color;
-        return go;
-    }
-
-    private Text CreateUIText(string objName, RectTransform parent, Vector2 anchoredPos, Vector2 size, string content, int fontSize, FontStyle style, Color color)
-    {
-        GameObject go = new GameObject(objName, typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
-        RectTransform rect = go.GetComponent<RectTransform>();
-        rect.SetParent(parent, false);
-        rect.anchoredPosition = anchoredPos;
-        rect.sizeDelta = size;
-
-        Text txt = go.GetComponent<Text>();
-        txt.font = GetDefaultFont();
-        txt.text = content;
-        txt.fontSize = fontSize;
-        txt.fontStyle = style;
-        txt.alignment = TextAnchor.MiddleCenter;
-        txt.color = color;
-        txt.horizontalOverflow = HorizontalWrapMode.Wrap;
-        txt.verticalOverflow = VerticalWrapMode.Overflow;
-        txt.raycastTarget = false;
-        return txt;
-    }
-
-    private Button CreateUIButton(string objName, RectTransform parent, Vector2 anchoredPos, Vector2 size, string label, int fontSize, Color bgColor, UnityEngine.Events.UnityAction onClick)
-    {
-        GameObject go = CreateUIImage(objName, parent, anchoredPos, size, bgColor);
-        Button btn = go.AddComponent<Button>();
-        btn.targetGraphic = go.GetComponent<Image>();
-        if (onClick != null)
-        {
-            btn.onClick.AddListener(onClick);
-        }
-
-        if (!string.IsNullOrEmpty(label))
-        {
-            CreateUIText("Label", go.GetComponent<RectTransform>(), Vector2.zero, size - new Vector2(12f, 8f),
-                label, fontSize, FontStyle.Bold, Color.white);
-        }
-
-        return btn;
     }
 }

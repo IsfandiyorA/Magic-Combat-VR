@@ -52,6 +52,11 @@ public class PlayerHealth : MonoBehaviour
     private MaterialPropertyBlock orbPropertyBlock;
     private float backThreatAlertCooldown = 0f;
 
+    // Poison DoT state (from Dragon the Terror Bringer)
+    private float poisonRemainingTime = 0f;
+    private float poisonDps = 0f;
+    private float poisonTickTimer = 0f;
+
     private static readonly int BaseColorPropId = Shader.PropertyToID("_BaseColor");
     private static readonly int ColorPropId = Shader.PropertyToID("_Color");
     private static readonly int EmissionColorPropId = Shader.PropertyToID("_EmissionColor");
@@ -86,6 +91,42 @@ public class PlayerHealth : MonoBehaviour
     private void Update()
     {
         UpdateBackThreatIndicator();
+        UpdatePoisonDoT();
+    }
+
+    public void ApplyPoison(float dps, float duration)
+    {
+        if (!GameProgressionManager.IsGameActive || currentHealth <= 0f) return;
+        poisonDps = Mathf.Max(poisonDps, dps);
+        poisonRemainingTime = Mathf.Max(poisonRemainingTime, duration);
+    }
+
+    private void UpdatePoisonDoT()
+    {
+        if (poisonRemainingTime <= 0f) return;
+        if (!GameProgressionManager.IsGameActive || GameProgressionManager.IsUpgradeMenuOpen || currentHealth <= 0f) return;
+
+        float dt = Time.deltaTime;
+        if (dt <= 0f) return;
+
+        poisonRemainingTime -= dt;
+        poisonTickTimer -= dt;
+        if (poisonTickTimer <= 0f)
+        {
+            poisonTickTimer = 0.5f;
+            float tickDmg = poisonDps * 0.5f;
+            currentHealth = Mathf.Clamp(currentHealth - tickDmg, 0f, maxHealth);
+            UpdateHealthUI();
+
+            if (currentHealth <= 0f)
+            {
+                poisonRemainingTime = 0f;
+                if (GameProgressionManager.Instance != null)
+                    GameProgressionManager.Instance.TriggerGameOver();
+                else
+                    RestartGame();
+            }
+        }
     }
 
     private void EnsureProgressionManagerExists()
@@ -246,6 +287,8 @@ public class PlayerHealth : MonoBehaviour
         maxHealth = baseStartingMaxHealth;
         currentHealth = maxHealth;
         backThreatAlertCooldown = 0f;
+        poisonRemainingTime = 0f;
+        poisonTickTimer = 0f;
         if (dangerBehindText != null) dangerBehindText.gameObject.SetActive(false);
         UpdateHealthUI();
     }

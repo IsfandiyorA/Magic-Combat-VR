@@ -57,28 +57,57 @@ public static class AutoAssignAudioEditor
 
         AudioClip expPickupClip   = FindBestClip(allClips, "051_use_item_01", "079_Buy_sell_01", "use_item", "coin");
         AudioClip levelUpClip     = FindBestClip(allClips, "30_Revive_03", "16_Atk_buff_04", "revive", "level");
-        AudioClip uiClickClip     = FindBestClip(allClips, "013_Confirm_03", "confirm", "click");
+        AudioClip uiHoverClip     = FindBestClip(allClips, "001_Hover", "hover", "select", "button", "013_Confirm_03");
+        AudioClip uiClickClip     = FindBestClip(allClips, "013_Confirm_03", "confirm", "click", "button");
         AudioClip bossSpawnClip   = FindBestClip(allClips, "55_Encounter_02", "encounter", "boss");
         AudioClip gameOverClip    = FindBestClip(allClips, "029_Decline_09", "DSGNStngr_DeathCue", "decline", "death");
+
+        // Dragon & Inferno Arena Audio Clips
+        AudioClip poisonAttackClip = FindBestClip(allClips, "46_Poison", "poison", "acid", "slime", "water");
+        AudioClip waterAttackClip  = FindBestClip(allClips, "22_Water_02", "14_Step_water", "water", "splash");
+        AudioClip boulderThrowClip = FindBestClip(allClips, "08_Step_rock", "rock", "stone", "impact", "hit");
+        AudioClip dragonBossRoar   = FindBestClip(allClips, "55_Encounter_02", "roar", "boss", "encounter");
+        AudioClip arcaneMissilesClip = FindBestClip(allClips, "magic", "missile", "arcane", "16_Atk_buff", "45_Charge", "spell");
+        AudioClip windShockwaveClip  = FindBestClip(allClips, "25_Wind", "wind", "whoosh", "push", "blast");
 
         GameObject bossPrefabAsset = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/PolyNext/Low Poly Orc Warrior/Prefabs/Orc_Boss_Combined3.prefab");
         GameObject expGemAsset = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/BTM_Assets/BTM_Items_Gems/Prefabs/5SideDiamond.prefab");
         GameObject bossExpGemAsset = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/BTM_Assets/BTM_Items_Gems/Prefabs/DoubleDiamond.prefab");
         GameObject healthRuneAsset = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/BTM_Assets/BTM_Items_Gems/Prefabs/HeartGem.prefab");
 
-        // Ensure all Simple Gems materials use Universal Render Pipeline/Lit
+        // Dragon & Inferno Prefabs
+        GameObject usurperAsset       = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/FourEvilDragonsHP/Prefab/DragonUsurper/Red.prefab");
+        GameObject terrorBringerAsset = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/FourEvilDragonsHP/Prefab/DragonTerrorBringer/Green.prefab");
+        GameObject soulEaterAsset     = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/FourEvilDragonsHP/Prefab/DragonSoulEater/Blue.prefab");
+        GameObject nightmareAsset     = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/FourEvilDragonsHP/Prefab/DragonNightmare/DarkBlue.prefab");
+        GameObject boulderAsset       = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/ithappy/Inferno_World_Free/Prefabs/Rocks/Stone_001.prefab");
+        GameObject shieldCrystalAsset = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/ithappy/Inferno_World_Free/Prefabs/Props/Gem_002.prefab");
+        GameObject smokeDespawnAsset  = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/ithappy/Inferno_World_Free/VFX/FX_Prefabs/FX_Smoke_Medium.prefab");
+
+        // Ensure all Simple Gems, FourEvilDragonsHP, and Inferno World Free materials use URP shaders
         Shader urpLit = Shader.Find("Universal Render Pipeline/Lit");
+        Shader urpParticlesUnlit = Shader.Find("Universal Render Pipeline/Particles/Unlit");
         if (urpLit != null)
         {
-            string[] matGuids = AssetDatabase.FindAssets("t:Material", new[] { "Assets/BTM_Assets" });
+            string[] matGuids = AssetDatabase.FindAssets("t:Material", new[] { "Assets/BTM_Assets", "Assets/FourEvilDragonsHP", "Assets/ithappy/Inferno_World_Free" });
             foreach (string mGuid in matGuids)
             {
                 Material mat = AssetDatabase.LoadAssetAtPath<Material>(AssetDatabase.GUIDToAssetPath(mGuid));
-                if (mat != null && mat.shader != null && mat.shader.name == "Standard")
+                if (mat == null || mat.shader == null) continue;
+                if (mat.shader.name == "Standard" || mat.shader.name == "Standard (Specular setup)")
                 {
+                    Texture mainTex = mat.HasProperty("_MainTex") ? mat.GetTexture("_MainTex") : null;
                     Color c = mat.HasProperty("_Color") ? mat.GetColor("_Color") : Color.white;
                     mat.shader = urpLit;
+                    if (mainTex != null && mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", mainTex);
                     if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", c);
+                    EditorUtility.SetDirty(mat);
+                }
+                else if (urpParticlesUnlit != null && mat.shader.name.StartsWith("Particles/"))
+                {
+                    Texture mainTex = mat.HasProperty("_MainTex") ? mat.GetTexture("_MainTex") : null;
+                    mat.shader = urpParticlesUnlit;
+                    if (mainTex != null && mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", mainTex);
                     EditorUtility.SetDirty(mat);
                 }
             }
@@ -101,6 +130,8 @@ public static class AutoAssignAudioEditor
             caster.lightningLoopClip = lightningLoopClip;
             caster.frostNovaCastClip = frostCastClip;
             caster.iceShatterClip = iceShatterClip;
+            caster.arcaneMissilesCastClip = arcaneMissilesClip;
+            caster.windShockwaveClip = windShockwaveClip;
             EditorUtility.SetDirty(caster);
             updatedObjects++;
         }
@@ -121,12 +152,25 @@ public static class AutoAssignAudioEditor
         EnemySpawner[] spawners = Object.FindObjectsByType<EnemySpawner>(FindObjectsInactive.Include, FindObjectsSortMode.None);
         foreach (EnemySpawner spawner in spawners)
         {
-            Undo.RecordObject(spawner, "Auto-Assign Audio (EnemySpawner)");
+            Undo.RecordObject(spawner, "Auto-Assign Audio & Dragons (EnemySpawner)");
             spawner.bossSpawnClip = bossSpawnClip;
+            spawner.dragonFireClip = fireExplosionClip;
+            spawner.dragonPoisonClip = poisonAttackClip;
+            spawner.dragonWaterClip = waterAttackClip;
+            spawner.boulderThrowClip = boulderThrowClip;
+            spawner.dragonBossRoarClip = dragonBossRoar;
+            spawner.crystalBreakClip = iceShatterClip;
             if (bossPrefabAsset != null && spawner.bossPrefab == null)
             {
                 spawner.bossPrefab = bossPrefabAsset;
             }
+            if (usurperAsset != null) spawner.dragonUsurperPrefab = usurperAsset;
+            if (terrorBringerAsset != null) spawner.dragonTerrorBringerPrefab = terrorBringerAsset;
+            if (soulEaterAsset != null) spawner.dragonSoulEaterPrefab = soulEaterAsset;
+            if (nightmareAsset != null) spawner.dragonNightmarePrefab = nightmareAsset;
+            if (boulderAsset != null) spawner.infernoBoulderPrefab = boulderAsset;
+            if (shieldCrystalAsset != null) spawner.bossShieldCrystalPrefab = shieldCrystalAsset;
+            if (smokeDespawnAsset != null) spawner.smokeDespawnVfxPrefab = smokeDespawnAsset;
             EditorUtility.SetDirty(spawner);
             updatedObjects++;
         }
@@ -138,6 +182,7 @@ public static class AutoAssignAudioEditor
             mgr.expPickupClip = expPickupClip;
             mgr.healthRunePickupClip = playerHealClip;
             mgr.levelUpClip = levelUpClip;
+            mgr.uiHoverClip = uiHoverClip;
             mgr.uiClickClip = uiClickClip;
             mgr.bossSpawnClip = bossSpawnClip;
             mgr.gameOverClip = gameOverClip;
@@ -221,6 +266,14 @@ public static class AutoAssignAudioEditor
             $"• Фаербол и Термический шок: Cast={NameOf(fireCastClip)}, Explosion={NameOf(fireExplosionClip)}, Steam={NameOf(steamShockClip)}\n" +
             $"• Прогрессия и Меню: EXP={NameOf(expPickupClip)}, HealRune={NameOf(playerHealClip)}, LevelUp={NameOf(levelUpClip)}, Boss={NameOf(bossSpawnClip)}"
         );
+    }
+
+    [MenuItem("Tools/Reset TutorialSeen (First Launch Tutorial)")]
+    public static void ResetTutorialSeenFlag()
+    {
+        PlayerPrefs.DeleteKey(GameProgressionManager.TutorialSeenPrefKey);
+        PlayerPrefs.Save();
+        Debug.Log("[Mage Arena VR] PlayerPrefs 'TutorialSeen' reset to 0. Next Play Mode launch will show the Controls & Spellbook Tutorial.");
     }
 
     private static AudioClip FindBestClip(List<AudioClip> clips, params string[] keywords)

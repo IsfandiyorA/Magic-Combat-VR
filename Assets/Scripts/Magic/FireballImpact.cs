@@ -267,10 +267,19 @@ public class FireballImpact : MonoBehaviour
         hasExploded = true;
 
         EnemyHealth directEnemy = null;
+        BossShieldCrystal directCrystal = null;
         if (hitCollider != null)
         {
+            directCrystal = hitCollider.GetComponentInParent<BossShieldCrystal>();
+            if (directCrystal == null) directCrystal = hitCollider.GetComponent<BossShieldCrystal>();
+
             directEnemy = hitCollider.GetComponentInParent<EnemyHealth>();
             if (directEnemy == null) directEnemy = hitCollider.GetComponent<EnemyHealth>();
+        }
+
+        if (directCrystal != null)
+        {
+            directCrystal.TakeDamage(runtimeDamage);
         }
 
         bool triggeredThermalShock = false;
@@ -286,8 +295,22 @@ public class FireballImpact : MonoBehaviour
             directEnemy.TakeDamage(runtimeDamage);
         }
 
-        // Поражение врагов в радиусе взрыва фаербола (учитывает прокачку радиуса и степень зарядки)
+        // Splash damage to Boss Shield Crystals in radius
         float splashRadiusSqr = runtimeExplosionRadius * runtimeExplosionRadius;
+        List<BossShieldCrystal> crystals = BossShieldCrystal.ActiveCrystals;
+        for (int c = crystals.Count - 1; c >= 0; c--)
+        {
+            if (c >= crystals.Count) continue;
+            BossShieldCrystal crystal = crystals[c];
+            if (crystal == null || crystal == directCrystal || !crystal.gameObject.activeInHierarchy) continue;
+
+            if ((crystal.transform.position - impactPoint).sqrMagnitude <= splashRadiusSqr + 1.5f)
+            {
+                crystal.TakeDamage(runtimeDamage * 0.85f);
+            }
+        }
+
+        // Поражение врагов в радиусе взрыва фаербола (учитывает прокачку радиуса, зарядку и высоту летающих драконов)
         List<EnemyHealth> enemies = EnemyHealth.ActiveEnemies;
         for (int i = enemies.Count - 1; i >= 0; i--)
         {
@@ -295,8 +318,8 @@ public class FireballImpact : MonoBehaviour
             EnemyHealth other = enemies[i];
             if (other == null || other == directEnemy || !other.gameObject.activeInHierarchy) continue;
 
-            float dSqr = (other.transform.position - impactPoint).sqrMagnitude;
-            if (dSqr <= splashRadiusSqr)
+            float dSqr = (other.GetAimCenter() - impactPoint).sqrMagnitude;
+            if (dSqr <= splashRadiusSqr + (other.isFlyingEnemy ? 2.5f : 0f))
             {
                 if (other.IsFrozen && !triggeredThermalShock)
                 {

@@ -53,6 +53,8 @@ public class GestureCaster : MonoBehaviour
     public float frostCooldown = 8.0f;
 
     [Header("3. Физическая зарядка Фаербола (Правая рука)")]
+    [Tooltip("Перезарядка между выстрелами Фаербола (в секундах), защищает от спама триггером")]
+    public float fireballCooldown = 0.2f;
     [Tooltip("Время полной зарядки фаербола в руке до 2x размера (в секундах)")]
     public float fireballMaxChargeTime = 1.5f;
     [Tooltip("Максимальный множитель размера заряженного фаербола")]
@@ -65,6 +67,24 @@ public class GestureCaster : MonoBehaviour
     public float fireballExplosionRadiusMultiplier = 1.0f;
     public int extraFireballCount = 0;      // Двойной фаербол (+1 снаряд)
     public int chainLightningTargets = 0;   // Цепная молния (+N целей)
+    public int bonusArcaneMissiles = 0;     // Arcane Missiles +2 Bolts
+    public float windShockwaveForceMultiplier = 1.0f; // Wind Shockwave Force +50%
+
+    [Header("5. Arcane Missiles / Homing Bolts (Right B Button)")]
+    public int arcaneMissilesCount = 3;
+    public float arcaneMissileDamage = 20f;
+    public float arcaneMissileSpeed = 17.5f;
+    public float arcaneMissilesCooldown = 3.5f;
+    public AudioClip arcaneMissilesCastClip;
+
+    [Header("6. Wind Shockwave (Right Grip)")]
+    public float windShockwaveRange = 5.0f;
+    public float windShockwaveConeAngle = 65f;
+    public float windShockwaveDamage = 15f;
+    public float windShockwaveKnockback = 3.5f;
+    public float windShockwaveStunDuration = 1.2f;
+    public float windShockwaveCooldown = 4.0f;
+    public AudioClip windShockwaveClip;
 
     [Header("3D Звуки Магии (Spatial Audio)")]
     [Tooltip("Звук каста (вылета) фаербола у волшебной палочки")]
@@ -123,6 +143,16 @@ public class GestureCaster : MonoBehaviour
     private float baseShieldDuration;
 
     private float currentShieldCooldown = 0f;
+    private float currentFireballCooldown = 0f;
+    private float currentArcaneMissilesCooldown = 0f;
+    private float currentWindShockwaveCooldown = 0f;
+    private bool wasRightSecondaryHeld = false;
+    private bool wasRightGripHeld = false;
+    private LineRenderer windShockwaveRing;
+    private float windRingAnimTimer = 0f;
+    private Vector3 windRingOrigin;
+    private Vector3 windRingForward;
+    private float windRingMaxRange = 5f;
     private float activeShieldTimer = 0f;
     private GameObject pooledShieldInstance = null;
 
@@ -226,6 +256,11 @@ public class GestureCaster : MonoBehaviour
         currentLightningCharge = lightningMaxDuration;
         currentFrostCooldown = 0f;
         currentShieldCooldown = 0f;
+        currentFireballCooldown = 0f;
+        currentArcaneMissilesCooldown = 0f;
+        currentWindShockwaveCooldown = 0f;
+        bonusArcaneMissiles = 0;
+        windShockwaveForceMultiplier = 1.0f;
     }
 
     public void UpgradeLightningDuration(float bonusSeconds)
@@ -409,7 +444,24 @@ public class GestureCaster : MonoBehaviour
             return;
         }
 
-        // 1. Таймеры Щита
+        // 1. Таймеры Щита, Фаербола, Arcane Missiles и Wind Shockwave (пауза при Time.timeScale == 0)
+        if (currentFireballCooldown > 0f)
+        {
+            currentFireballCooldown = Mathf.Max(0f, currentFireballCooldown - Time.deltaTime);
+        }
+
+        if (currentArcaneMissilesCooldown > 0f)
+        {
+            currentArcaneMissilesCooldown = Mathf.Max(0f, currentArcaneMissilesCooldown - Time.deltaTime);
+        }
+
+        if (currentWindShockwaveCooldown > 0f)
+        {
+            currentWindShockwaveCooldown = Mathf.Max(0f, currentWindShockwaveCooldown - Time.deltaTime);
+        }
+
+        UpdateRightHandBonusSpells();
+
         if (currentShieldCooldown > 0f)
         {
             currentShieldCooldown -= Time.deltaTime;
@@ -647,17 +699,29 @@ public class GestureCaster : MonoBehaviour
         Vector3 startPos = GetLeftHandOrigin(out Vector3 forwardDir);
 
         // 1. Поиск ближайшего орка в конусе 20 градусов перед левой рукой
-        EnemyHealth targetEnemy = FindAutoAimTargetInCone(startPos, forwardDir, lightningRange, lightningAutoAimAngle);
+        // 1. Поиск цели (орки, летающие драконы или защитные кристаллы Босса) в конусе автонаведения
+        BossShieldCrystal targetCrystal = FindAutoAimCrystalInCone(startPos, forwardDir, lightningRange + 4f, lightningAutoAimAngle);
+        EnemyHealth targetEnemy = targetCrystal == null
+            ? FindAutoAimTargetInCone(startPos, forwardDir, lightningRange + 4f, lightningAutoAimAngle)
+            : null;
         Vector3 endPos;
 
-        if (targetEnemy != null)
+        if (targetCrystal != null)
         {
-            endPos = targetEnemy.transform.position + Vector3.up * 1.15f;
+            endPos = targetCrystal.transform.position;
+        }
+        else if (targetEnemy != null)
+        {
+            endPos = targetEnemy.GetAimCenter();
         }
         else if (Physics.Raycast(startPos, forwardDir, out RaycastHit hit, lightningRange, ~(1 << 2), QueryTriggerInteraction.Ignore))
         {
             endPos = hit.point;
-            targetEnemy = hit.collider.GetComponentInParent<EnemyHealth>();
+            targetCrystal = hit.collider.GetComponentInParent<BossShieldCrystal>();
+            if (targetCrystal == null)
+            {
+                targetEnemy = hit.collider.GetComponentInParent<EnemyHealth>();
+            }
         }
         else
         {
@@ -687,12 +751,16 @@ public class GestureCaster : MonoBehaviour
             lightningAudioSource.transform.position = startPos;
         }
 
-        // 5. Периодический урон: 15 урона каждые 0.3 секунды (+ поражение целей Сверхпроводимости / Цепной молнии)
+        // 5. Периодический урон: 15 урона каждые 0.3 секунды (+ поражение целей Сверхпроводимости / Цепной молнии / кристаллов Босса)
         lightningDamageTimer -= Time.deltaTime;
         if (lightningDamageTimer <= 0f)
         {
             lightningDamageTimer = lightningTickInterval;
-            if (targetEnemy != null)
+            if (targetCrystal != null)
+            {
+                targetCrystal.TakeDamage(lightningDamagePerTick);
+            }
+            else if (targetEnemy != null)
             {
                 targetEnemy.TakeDamage(lightningDamagePerTick);
 
@@ -768,6 +836,30 @@ public class GestureCaster : MonoBehaviour
         }
     }
 
+    private BossShieldCrystal FindAutoAimCrystalInCone(Vector3 origin, Vector3 forward, float maxRange, float maxConeAngle)
+    {
+        BossShieldCrystal bestCrystal = null;
+        float bestDistSqr = maxRange * maxRange;
+
+        List<BossShieldCrystal> crystals = BossShieldCrystal.ActiveCrystals;
+        for (int i = 0; i < crystals.Count; i++)
+        {
+            BossShieldCrystal c = crystals[i];
+            if (c == null || !c.gameObject.activeInHierarchy) continue;
+
+            Vector3 toTarget = c.transform.position - origin;
+            float distSqr = toTarget.sqrMagnitude;
+            if (distSqr > bestDistSqr || distSqr < 0.01f) continue;
+
+            if (Vector3.Angle(forward, toTarget) <= maxConeAngle)
+            {
+                bestDistSqr = distSqr;
+                bestCrystal = c;
+            }
+        }
+        return bestCrystal;
+    }
+
     private EnemyHealth FindAutoAimTargetInCone(Vector3 origin, Vector3 forward, float maxRange, float maxConeAngle)
     {
         EnemyHealth bestTarget = null;
@@ -779,7 +871,7 @@ public class GestureCaster : MonoBehaviour
             EnemyHealth enemy = enemies[i];
             if (enemy == null || !enemy.gameObject.activeInHierarchy) continue;
 
-            Vector3 targetCenter = enemy.transform.position + Vector3.up * 1.1f;
+            Vector3 targetCenter = enemy.GetAimCenter();
             Vector3 toTarget = targetCenter - origin;
             float distSqr = toTarget.sqrMagnitude;
             if (distSqr > bestDistSqr || distSqr < 0.01f) continue;
@@ -946,8 +1038,8 @@ public class GestureCaster : MonoBehaviour
 
         try
         {
-            if (VRBase.VRInput.WasPressed(VRBase.Hand.Left, VRBase.VRButton.Primary) ||
-                VRBase.VRInput.WasPressed(VRBase.Hand.Right, VRBase.VRButton.Secondary))
+            // Frost Nova stays strictly on Left X (Primary); Right B is now dedicated to Arcane Missiles
+            if (VRBase.VRInput.WasPressed(VRBase.Hand.Left, VRBase.VRButton.Primary))
             {
                 return true;
             }
@@ -955,6 +1047,214 @@ public class GestureCaster : MonoBehaviour
         catch { }
 
         return false;
+    }
+
+    // =========================================================================
+    // НОВЫЕ ЗАКЛИНАНИЯ ПРАВОЙ РУКИ: ARCANE MISSILES (B) & WIND SHOCKWAVE (GRIP)
+    // =========================================================================
+
+    private void UpdateRightHandBonusSpells()
+    {
+        // Animate translucent Wind Shockwave air arc
+        if (windRingAnimTimer > 0f && windShockwaveRing != null)
+        {
+            windRingAnimTimer -= Time.deltaTime;
+            float progress = 1f - Mathf.Clamp01(windRingAnimTimer / 0.28f);
+            float dist = Mathf.Lerp(0.6f, windRingMaxRange, progress);
+            float halfAngleRad = (windShockwaveConeAngle * 0.5f) * Mathf.Deg2Rad;
+            int pts = windShockwaveRing.positionCount;
+
+            Vector3 rightAxis = Vector3.Cross(Vector3.up, windRingForward).normalized;
+            if (rightAxis.sqrMagnitude < 0.001f) rightAxis = Vector3.right;
+
+            for (int i = 0; i < pts; i++)
+            {
+                float t = (float)i / (pts - 1);
+                float a = Mathf.Lerp(-halfAngleRad, halfAngleRad, t);
+                Vector3 dir = (windRingForward * Mathf.Cos(a) + rightAxis * Mathf.Sin(a)).normalized;
+                windShockwaveRing.SetPosition(i, windRingOrigin + dir * dist);
+            }
+
+            float alpha = Mathf.Lerp(0.75f, 0f, progress);
+            Color c = new Color(0.82f, 0.96f, 1.0f, alpha);
+            windShockwaveRing.startColor = c;
+            windShockwaveRing.endColor = c;
+
+            if (windRingAnimTimer <= 0f)
+            {
+                windShockwaveRing.enabled = false;
+            }
+        }
+
+        // 1. Arcane Missiles on Right B Button (or C key on PC)
+        bool rightBHeld = IsRightSecondaryButtonHeld();
+        bool rightBJustPressed = (rightBHeld && !wasRightSecondaryHeld) ||
+                                 (Keyboard.current != null && Keyboard.current.cKey.wasPressedThisFrame);
+        wasRightSecondaryHeld = rightBHeld;
+
+        if (rightBJustPressed && currentArcaneMissilesCooldown <= 0f)
+        {
+            CastArcaneMissiles();
+        }
+
+        // 2. Wind Shockwave on Right Grip (or V key on PC)
+        bool rightGripHeld = IsRightGripHeld();
+        bool rightGripJustPressed = (rightGripHeld && !wasRightGripHeld) ||
+                                    (Keyboard.current != null && Keyboard.current.vKey.wasPressedThisFrame);
+        wasRightGripHeld = rightGripHeld;
+
+        if (rightGripJustPressed && currentWindShockwaveCooldown <= 0f)
+        {
+            CastWindShockwave();
+        }
+    }
+
+    private bool IsRightSecondaryButtonHeld()
+    {
+        try
+        {
+            if (VRBase.VRInput.IsPressed(VRBase.Hand.Right, VRBase.VRButton.Secondary))
+                return true;
+        }
+        catch { }
+
+        UnityEngine.XR.InputDevice rightDev = UnityEngine.XR.InputDevices.GetDeviceAtXRNode(UnityEngine.XR.XRNode.RightHand);
+        if (rightDev.isValid && rightDev.TryGetFeatureValue(UnityEngine.XR.CommonUsages.secondaryButton, out bool pressed) && pressed)
+            return true;
+
+        return false;
+    }
+
+    private bool IsRightGripHeld()
+    {
+        try
+        {
+            if (VRBase.VRInput.IsPressed(VRBase.Hand.Right, VRBase.VRButton.Grip))
+                return true;
+        }
+        catch { }
+
+        UnityEngine.XR.InputDevice rightDev = UnityEngine.XR.InputDevices.GetDeviceAtXRNode(UnityEngine.XR.XRNode.RightHand);
+        if (rightDev.isValid)
+        {
+            if (rightDev.TryGetFeatureValue(UnityEngine.XR.CommonUsages.gripButton, out bool gBtn) && gBtn) return true;
+            if (rightDev.TryGetFeatureValue(UnityEngine.XR.CommonUsages.grip, out float gVal) && gVal > 0.65f) return true;
+        }
+
+        return false;
+    }
+
+    public void CastArcaneMissiles()
+    {
+        if (currentArcaneMissilesCooldown > 0f) return;
+        currentArcaneMissilesCooldown = Mathf.Max(0.1f, arcaneMissilesCooldown);
+
+        Vector3 origin = shootPoint != null ? shootPoint.position : (playerCamera != null ? playerCamera.transform.position : transform.position);
+        Vector3 forward = shootPoint != null ? shootPoint.forward : (playerCamera != null ? playerCamera.transform.forward : transform.forward);
+        if (forward.sqrMagnitude < 0.001f) forward = Vector3.forward;
+        forward.Normalize();
+
+        int totalBolts = Mathf.Max(1, arcaneMissilesCount + bonusArcaneMissiles);
+        for (int i = 0; i < totalBolts; i++)
+        {
+            float centered = i - (totalBolts - 1) * 0.5f;
+            float yawSpread = centered * 11f;
+            float pitchSpread = (i % 2 == 0) ? 7f : -3f;
+            Vector3 boltDir = (Quaternion.AngleAxis(yawSpread, Vector3.up) * Quaternion.AngleAxis(pitchSpread, Vector3.right) * forward).normalized;
+            Vector3 spawnPos = origin + boltDir * 0.35f + Vector3.up * 0.05f;
+
+            ArcaneMissile.Spawn(spawnPos, boltDir, arcaneMissileDamage, arcaneMissileSpeed, arcaneMissilesCastClip);
+        }
+
+        ObjectPoolManager.SpawnLightFlash(origin + forward * 0.35f, new Color(0.55f, 0.42f, 1f, 1f), 4.0f, 4.5f, 0.22f);
+
+        if (arcaneMissilesCastClip != null)
+        {
+            ObjectPoolManager.Play3DSoundAtPoint(arcaneMissilesCastClip, origin, 0.9f, Random.Range(1.05f, 1.18f), 1.2f, 22f);
+        }
+
+        VRHaptics.SendPulse(UnityEngine.XR.XRNode.RightHand, 0.55f, 0.12f);
+    }
+
+    public void CastWindShockwave()
+    {
+        if (currentWindShockwaveCooldown > 0f) return;
+        currentWindShockwaveCooldown = Mathf.Max(0.1f, windShockwaveCooldown);
+
+        Vector3 origin = shootPoint != null ? shootPoint.position : (playerCamera != null ? playerCamera.transform.position : transform.position);
+        Vector3 forward = shootPoint != null ? shootPoint.forward : (playerCamera != null ? playerCamera.transform.forward : transform.forward);
+        forward.y = 0f;
+        if (forward.sqrMagnitude < 0.001f && playerCamera != null)
+        {
+            forward = Vector3.ProjectOnPlane(playerCamera.transform.forward, Vector3.up);
+        }
+        if (forward.sqrMagnitude < 0.001f) forward = Vector3.forward;
+        forward.Normalize();
+
+        float effectiveRange = windShockwaveRange * windShockwaveForceMultiplier;
+        float effectiveKnockback = windShockwaveKnockback * windShockwaveForceMultiplier;
+        float halfCone = windShockwaveConeAngle * 0.5f;
+        float rangeSqr = effectiveRange * effectiveRange;
+
+        // Translucent expanding air wave visual
+        if (windShockwaveRing == null)
+        {
+            GameObject ringGo = new GameObject("WindShockwaveArc");
+            ringGo.transform.SetParent(transform, false);
+            windShockwaveRing = ringGo.AddComponent<LineRenderer>();
+            windShockwaveRing.useWorldSpace = true;
+            windShockwaveRing.positionCount = 16;
+            windShockwaveRing.startWidth = 0.22f;
+            windShockwaveRing.endWidth = 0.22f;
+            windShockwaveRing.sharedMaterial = ObjectPoolManager.GetAdditiveParticleMaterial();
+            windShockwaveRing.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            windShockwaveRing.receiveShadows = false;
+        }
+        windRingOrigin = origin;
+        windRingForward = forward;
+        windRingMaxRange = effectiveRange;
+        windRingAnimTimer = 0.28f;
+        windShockwaveRing.enabled = true;
+
+        ObjectPoolManager.SpawnLightFlash(origin + forward * 1.2f, new Color(0.80f, 0.96f, 1f, 1f), 4.2f, effectiveRange + 1.5f, 0.25f);
+
+        if (windShockwaveClip != null)
+        {
+            ObjectPoolManager.Play3DSoundAtPoint(windShockwaveClip, origin, 0.95f, Random.Range(0.92f, 1.06f), 1.5f, 26f);
+        }
+
+        VRHaptics.SendPulse(UnityEngine.XR.XRNode.RightHand, 0.78f, 0.16f);
+
+        List<EnemyHealth> enemies = EnemyHealth.ActiveEnemies;
+        for (int i = enemies.Count - 1; i >= 0; i--)
+        {
+            if (i >= enemies.Count) continue;
+            EnemyHealth enemy = enemies[i];
+            if (enemy == null || enemy.IsDead || !enemy.gameObject.activeInHierarchy) continue;
+
+            Vector3 toEnemy = enemy.GetAimCenter() - origin;
+            Vector3 toEnemyFlat = new Vector3(toEnemy.x, 0f, toEnemy.z);
+            if (toEnemyFlat.sqrMagnitude > rangeSqr || toEnemyFlat.sqrMagnitude < 0.001f) continue;
+
+            if (Vector3.Angle(forward, toEnemyFlat.normalized) <= halfCone)
+            {
+                enemy.TakeDamage(windShockwaveDamage);
+                if (!enemy.IsDead)
+                {
+                    EnemyAttack orcAtk = enemy.GetComponent<EnemyAttack>();
+                    if (orcAtk != null)
+                    {
+                        orcAtk.ApplyKnockbackAndStun(toEnemyFlat.normalized, effectiveKnockback, windShockwaveStunDuration);
+                    }
+
+                    DragonEnemyAI dragonAi = enemy.GetComponent<DragonEnemyAI>();
+                    if (dragonAi != null)
+                    {
+                        dragonAi.ApplyKnockbackAndStun(toEnemyFlat.normalized, effectiveKnockback, windShockwaveStunDuration);
+                    }
+                }
+            }
+        }
     }
 
     public void CastFrostNova()
@@ -1144,17 +1444,43 @@ public class GestureCaster : MonoBehaviour
 
     private void CastChargedFireball(float charge01)
     {
+        // Защита от спама: не стреляем, не вибрируем и не играем звук, пока идёт КД Фаербола
+        if (currentFireballCooldown > 0f)
+        {
+            return;
+        }
+
         if (fireballPrefab == null)
         {
             Debug.LogWarning("Префаб Фаербола НЕ назначен в Inspector!");
             return;
         }
 
+        // Запускаем общее КД на весь каст (включая оба снаряда при улучшении Double Fireball)
+        currentFireballCooldown = Mathf.Max(0f, fireballCooldown);
+
         // Резкий тактильный импульс в правой руке при броске фаербола
         VRHaptics.PulseRightHandThrow(charge01);
 
         Vector3 forwardDir = shootPoint != null ? shootPoint.forward : playerCamera.transform.forward;
         Vector3 basePos = shootPoint != null ? shootPoint.position : playerCamera.transform.position;
+
+        // Smart Aim Assist for both ground Orcs, flying Dragons, and Boss Shield Crystals
+        BossShieldCrystal assistCrystal = FindAutoAimCrystalInCone(basePos, forwardDir, 38f, 18f);
+        if (assistCrystal != null)
+        {
+            Vector3 toCrystal = (assistCrystal.transform.position - basePos).normalized;
+            forwardDir = Vector3.Slerp(forwardDir, toCrystal, 0.78f).normalized;
+        }
+        else
+        {
+            EnemyHealth assistEnemy = FindAutoAimTargetInCone(basePos, forwardDir, 38f, 18f);
+            if (assistEnemy != null)
+            {
+                Vector3 toEnemy = (assistEnemy.GetAimCenter() - basePos).normalized;
+                forwardDir = Vector3.Slerp(forwardDir, toEnemy, 0.72f).normalized;
+            }
+        }
 
         if (fireballCastClip != null)
         {

@@ -96,6 +96,12 @@ namespace VRBase
 
         private bool IsValidTarget(RaycastHit hit)
         {
+            if (ArenaManager.Instance != null && ArenaManager.Instance.IsInfernoArena)
+            {
+                if (!ArenaManager.Instance.IsPointOnInfernoPlatform(hit.point))
+                    return false;
+            }
+
             bool onTeleportLayer = (_teleportLayers.value & (1 << hit.collider.gameObject.layer)) != 0;
             return onTeleportLayer && Vector3.Angle(hit.normal, Vector3.up) <= _maxSlope;
         }
